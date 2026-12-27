@@ -1,0 +1,538 @@
+import type { Exercise } from '../../types/models';
+import {
+  getMuscleGroupMeta,
+  getPrimaryMuscleGroup,
+  mapRawMuscleToGroup,
+  type MuscleGroupId,
+} from '../../utils/muscles';
+
+export const SECONDARY_MUSCLE_WEIGHT = 0.3;
+
+export interface HistoricalSetEntry {
+  setId: string;
+  sessionId: string;
+  sessionName: string;
+  sessionDate: string; // ISO string or YYYY-MM-DD
+  exerciseId: string;
+  exerciseName: string;
+  setNumber: number;
+  weightKg: number;
+  reps: number;
+  rpe: number | null;
+  isFailure: boolean;
+}
+
+export interface ExerciseBaseline {
+  exerciseId: string;
+  maxWeightKg: number;
+  bestE1RM: number;
+  bestSetVolumeKg: number;
+  hasHistory: boolean;
+}
+
+export type PRType = 'weight' | 'e1rm' | 'volume';
+
+export interface PRReward {
+  type: PRType;
+  exerciseId: string;
+  exerciseName: string;
+  label: string;
+  previousValue: number;
+  newValue: number;
+  deltaLabel: string;
+}
+
+export interface ExerciseSessionLog {
+  sessionId: string;
+  sessionName: string;
+  dateKey: string; // YYYY-MM-DD
+  maxWeightKg: number;
+  totalVolumeKg: number;
+  bestSetVolumeKg: number;
+  bestE1RM: number;
+  movingAvgE1RM: number;
+  movingAvgWeightKg: number;
+  movingAvgVolumeKg: number;
+  sets: HistoricalSetEntry[];
+}
+
+export interface ExerciseAnalytics {
+  exerciseId: string;
+  sessionsCount: number;
+  totalCompletedSets: number;
+  maxWeightKg: number;
+  maxWeightDate: string | null;
+  maxSessionVolumeKg: number;
+  maxSessionVolumeDate: string | null;
+  maxSetVolumeKg: number;
+  bestE1RM: number;
+  bestE1RMDate: string | null;
+  latestE1RM: number;
+  sessionsChronological: ExerciseSessionLog[];
+  sessionsRecentFirst: ExerciseSessionLog[];
+}
+
+export interface MuscleVolumeSlice {
+  group: MuscleGroupId;
+  label: string;
+  shortLabel: string;
+  color: string;
+  directSets: number;
+  indirectSets: number;
+  weightedSets: number;
+  percentage: number;
+}
+
+export interface ExerciseProgressionItem {
+  exerciseId: string;
+  exerciseName: string;
+  baselineE1RM: number;
+  currentE1RM: number;
+  deltaPct: number;
+  deltaKg: number;
+  sessionsCount: number;
+}
+
+export interface MuscleProgressionRow {
+  group: MuscleGroupId;
+  label: string;
+  color: string;
+  deltaPct: number;
+  exercisesCount: number;
+  sessionsCount: number;
+  usedFallbackWindow: boolean;
+  exerciseBreakdown: ExerciseProgressionItem[];
+}
+
+export type ProgressionWindowMonths = 1 | 3 | 6 | 12;
+
+function round1(val: number): number {
+  return Math.round(val * 10) / 10;
+}
+
+function toDateKey(isoOrDate: string): string {
+  return isoOrDate.slice(0, 10);
+}
+
+/**
+ * Stima del massimale teorico (1RM) con formula di Epley.
+ */
+export function estimateE1RM(weightKg: number, reps: number): number {
+  if (!Number.isFinite(weightKg) || !Number.isFinite(reps) || weightKg <= 0 || reps <= 0) {
+    return 0;
+  }
+  const r = Math.floor(reps);
+  if (r <= 1) return round1(weightKg);
+  return round1(weightKg * (1 + Math.min(r, 20) / 30));
+}
+
+function computeMovingAverage(values: number[], index: number, windowSize = 3): number {
+  const start = Math.max(0, index - windowSize + 1);
+  const slice = values.slice(start, index + 1);
+  if (slice.length === 0) return 0;
+  return round1(slice.reduce((acc, v) => acc + v, 0) / slice.length);
+}
+
+export function computeExerciseAnalytics(
+  exerciseId: string,
+  entries: HistoricalSetEntry[]
+): ExerciseAnalytics {
+  const bySession = new Map<string, HistoricalSetEntry[]>();
+  for (const entry of entries) {
+    if (entry.exerciseId !== exerciseId) continue;
+    if (!bySession.has(entry.sessionId)) {
+      bySession.set(entry.sessionId, []);
+    }
+    bySession.get(entry.sessionId)!.push(entry);
+  }
+
+  const rawSessions: Array<{
+    sessionId: string;
+    sessionName: string;
+    dateKey: string;
+    maxWeightKg: number;
+    totalVolumeKg: number;
+    bestSetVolumeKg: number;
+    bestE1RM: number;
+    sets: HistoricalSetEntry[];
+  }> = [];
+
+  for (const [sessionId, sets] of bySession.entries()) {
+    const sortedSets = [...sets].sort((a, b) => a.setNumber - b.setNumber);
+    const first = sortedSets[0];
+    let maxWeightKg = 0;
+    let totalVolumeKg = 0;
+    let bestSetVolumeKg = 0;
+    let bestE1RM = 0;
+
+    for (const s of sortedSets) {
+      const vol = Math.max(0, s.weightKg * s.reps);
+      const e1 = estimateE1RM(s.weightKg, s.reps);
+      totalVolumeKg += vol;
+      if (s.weightKg > maxWeightKg) maxWeightKg = s.weightKg;
+      if (vol > bestSetVolumeKg) bestSetVolumeKg = vol;
+      if (e1 > bestE1RM) bestE1RM = e1;
+    }
+
+    rawSessions.push({
+      sessionId,
+      sessionName: first.sessionName,
+      dateKey: toDateKey(first.sessionDate),
+      maxWeightKg: round1(maxWeightKg),
+      totalVolumeKg: Math.round(totalVolumeKg),
+      bestSetVolumeKg: Math.round(bestSetVolumeKg),
+      bestE1RM: round1(bestE1RM),
+      sets: sortedSets,
+    });
+  }
+
+  rawSessions.sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+
+  const e1rms = rawSessions.map((s) => s.bestE1RM);
+  const weights = rawSessions.map((s) => s.maxWeightKg);
+  const volumes = rawSessions.map((s) => s.totalVolumeKg);
+
+  let maxWeightKg = 0;
+  let maxWeightDate: string | null = null;
+  let maxSessionVolumeKg = 0;
+  let maxSessionVolumeDate: string | null = null;
+  let maxSetVolumeKg = 0;
+  let bestE1RM = 0;
+  let bestE1RMDate: string | null = null;
+
+  const sessionsChronological: ExerciseSessionLog[] = rawSessions.map((s, idx) => {
+    if (s.maxWeightKg > maxWeightKg) {
+      maxWeightKg = s.maxWeightKg;
+      maxWeightDate = s.dateKey;
+    }
+    if (s.totalVolumeKg > maxSessionVolumeKg) {
+      maxSessionVolumeKg = s.totalVolumeKg;
+      maxSessionVolumeDate = s.dateKey;
+    }
+    if (s.bestSetVolumeKg > maxSetVolumeKg) {
+      maxSetVolumeKg = s.bestSetVolumeKg;
+    }
+    if (s.bestE1RM > bestE1RM) {
+      bestE1RM = s.bestE1RM;
+      bestE1RMDate = s.dateKey;
+    }
+
+    return {
+      ...s,
+      movingAvgE1RM: computeMovingAverage(e1rms, idx, 3),
+      movingAvgWeightKg: computeMovingAverage(weights, idx, 3),
+      movingAvgVolumeKg: Math.round(computeMovingAverage(volumes, idx, 3)),
+    };
+  });
+
+  const latestE1RM =
+    sessionsChronological.length > 0
+      ? sessionsChronological[sessionsChronological.length - 1].bestE1RM
+      : 0;
+
+  return {
+    exerciseId,
+    sessionsCount: sessionsChronological.length,
+    totalCompletedSets: entries.filter((e) => e.exerciseId === exerciseId).length,
+    maxWeightKg,
+    maxWeightDate,
+    maxSessionVolumeKg,
+    maxSessionVolumeDate,
+    maxSetVolumeKg,
+    bestE1RM,
+    bestE1RMDate,
+    latestE1RM,
+    sessionsChronological,
+    sessionsRecentFirst: [...sessionsChronological].reverse(),
+  };
+}
+
+/**
+ * Rileva se una serie appena completata supera un record storico.
+ * Se l'esercizio non ha ancora uno storico valido (`hasHistory === false`), non emette falsi PR.
+ */
+export function detectSetPRs(
+  set: { exerciseId: string; exerciseName: string; weightKg: number; reps: number },
+  baseline: ExerciseBaseline | undefined
+): PRReward[] {
+  if (!baseline || !baseline.hasHistory || set.weightKg <= 0 || set.reps <= 0) {
+    return [];
+  }
+
+  const rewards: PRReward[] = [];
+  const e1rm = estimateE1RM(set.weightKg, set.reps);
+  const setVolume = Math.round(set.weightKg * set.reps);
+
+  if (set.weightKg > baseline.maxWeightKg + 0.05) {
+    const diff = round1(set.weightKg - baseline.maxWeightKg);
+    rewards.push({
+      type: 'weight',
+      exerciseId: set.exerciseId,
+      exerciseName: set.exerciseName,
+      label: 'Nuovo peso max',
+      previousValue: baseline.maxWeightKg,
+      newValue: set.weightKg,
+      deltaLabel: `+${diff} kg`,
+    });
+  }
+
+  if (e1rm > baseline.bestE1RM + 0.1) {
+    const diff = round1(e1rm - baseline.bestE1RM);
+    rewards.push({
+      type: 'e1rm',
+      exerciseId: set.exerciseId,
+      exerciseName: set.exerciseName,
+      label: 'Nuovo 1RM stimato',
+      previousValue: baseline.bestE1RM,
+      newValue: e1rm,
+      deltaLabel: `+${diff} kg`,
+    });
+  }
+
+  if (setVolume > baseline.bestSetVolumeKg) {
+    const diff = setVolume - baseline.bestSetVolumeKg;
+    rewards.push({
+      type: 'volume',
+      exerciseId: set.exerciseId,
+      exerciseName: set.exerciseName,
+      label: 'Nuovo volume serie',
+      previousValue: baseline.bestSetVolumeKg,
+      newValue: setVolume,
+      deltaLabel: `+${diff} kg`,
+    });
+  }
+
+  return rewards;
+}
+
+export function updateBaselineWithSet(
+  current: ExerciseBaseline | undefined,
+  set: { exerciseId: string; weightKg: number; reps: number }
+): ExerciseBaseline {
+  const e1rm = estimateE1RM(set.weightKg, set.reps);
+  const vol = Math.round(set.weightKg * set.reps);
+  if (!current) {
+    return {
+      exerciseId: set.exerciseId,
+      maxWeightKg: set.weightKg,
+      bestE1RM: e1rm,
+      bestSetVolumeKg: vol,
+      hasHistory: set.weightKg > 0 && set.reps > 0,
+    };
+  }
+  return {
+    exerciseId: set.exerciseId,
+    maxWeightKg: Math.max(current.maxWeightKg, set.weightKg),
+    bestE1RM: Math.max(current.bestE1RM, e1rm),
+    bestSetVolumeKg: Math.max(current.bestSetVolumeKg, vol),
+    hasHistory: current.hasHistory || (set.weightKg > 0 && set.reps > 0),
+  };
+}
+
+/**
+ * Distribuzione delle serie allenate per distretto muscolare.
+ * - Distretto primario unico: +1.0 serie
+ * - Distretto secondario unico (non già tra i primari): +0.3 serie (es. panca -> Petto 1.0, Tricipiti 0.3)
+ */
+export function computeMuscleVolumeDistribution(
+  sets: HistoricalSetEntry[],
+  exerciseLookup: Map<string, Pick<Exercise, 'primaryMuscles' | 'secondaryMuscles'>>,
+  rangeDays: number | null,
+  now: Date = new Date(),
+  secondaryWeight = SECONDARY_MUSCLE_WEIGHT
+): MuscleVolumeSlice[] {
+  const cutoffMs =
+    rangeDays != null ? now.getTime() - rangeDays * 24 * 60 * 60 * 1000 : null;
+
+  const totals = new Map<MuscleGroupId, { direct: number; indirect: number }>();
+
+  for (const s of sets) {
+    if (cutoffMs != null) {
+      const t = new Date(s.sessionDate).getTime();
+      if (Number.isNaN(t) || t < cutoffMs) continue;
+    }
+
+    const ex = exerciseLookup.get(s.exerciseId);
+    if (!ex) continue;
+
+    const primaryGroups = new Set<MuscleGroupId>();
+    for (const m of ex.primaryMuscles) {
+      primaryGroups.add(mapRawMuscleToGroup(m));
+    }
+
+    const secondaryGroups = new Set<MuscleGroupId>();
+    for (const m of ex.secondaryMuscles) {
+      const grp = mapRawMuscleToGroup(m);
+      if (!primaryGroups.has(grp)) {
+        secondaryGroups.add(grp);
+      }
+    }
+
+    for (const grp of primaryGroups) {
+      const curr = totals.get(grp) ?? { direct: 0, indirect: 0 };
+      curr.direct += 1;
+      totals.set(grp, curr);
+    }
+
+    for (const grp of secondaryGroups) {
+      const curr = totals.get(grp) ?? { direct: 0, indirect: 0 };
+      curr.indirect += 1;
+      totals.set(grp, curr);
+    }
+  }
+
+  let grandTotal = 0;
+  const rows: MuscleVolumeSlice[] = [];
+
+  for (const [group, counts] of totals.entries()) {
+    const weighted = round1(counts.direct + counts.indirect * secondaryWeight);
+    if (weighted <= 0) continue;
+    grandTotal += weighted;
+    const meta = getMuscleGroupMeta(group);
+    rows.push({
+      group,
+      label: meta.label,
+      shortLabel: meta.shortLabel,
+      color: meta.color,
+      directSets: counts.direct,
+      indirectSets: counts.indirect,
+      weightedSets: weighted,
+      percentage: 0,
+    });
+  }
+
+  rows.sort((a, b) => b.weightedSets - a.weightedSets);
+
+  if (grandTotal > 0) {
+    for (const r of rows) {
+      r.percentage = round1((r.weightedSets / grandTotal) * 100);
+    }
+  }
+
+  return rows;
+}
+
+/**
+ * Calcola quali distretti muscolari sono migliorati di più basandosi SOLO su:
+ * 1) 1RM stimato (`e1RM`) con media mobile (ultime 3 sedute) per assorbire giornate di fatica;
+ * 2) Distretto PRINCIPALE dell'esercizio (un +5% in panca non influisce sui tricipiti).
+ */
+export function computeMuscleProgression(
+  sets: HistoricalSetEntry[],
+  exerciseLookup: Map<string, Pick<Exercise, 'name' | 'primaryMuscles'>>,
+  monthsWindow: ProgressionWindowMonths,
+  now: Date = new Date()
+): MuscleProgressionRow[] {
+  const cutoffDate = new Date(now);
+  cutoffDate.setMonth(cutoffDate.getMonth() - monthsWindow);
+  const cutoffKey = cutoffDate.toISOString().slice(0, 10);
+
+  // Raggruppa per esercizio -> seduta -> bestE1RM
+  const byExerciseSession = new Map<
+    string,
+    Map<string, { dateKey: string; bestE1RM: number; exerciseName: string }>
+  >();
+
+  for (const s of sets) {
+    const e1 = estimateE1RM(s.weightKg, s.reps);
+    if (e1 <= 0) continue;
+    if (!byExerciseSession.has(s.exerciseId)) {
+      byExerciseSession.set(s.exerciseId, new Map());
+    }
+    const sessMap = byExerciseSession.get(s.exerciseId)!;
+    const existing = sessMap.get(s.sessionId);
+    const dateKey = toDateKey(s.sessionDate);
+    if (!existing || e1 > existing.bestE1RM) {
+      sessMap.set(s.sessionId, {
+        dateKey,
+        bestE1RM: e1,
+        exerciseName: s.exerciseName,
+      });
+    }
+  }
+
+  const byGroup = new Map<
+    MuscleGroupId,
+    { items: ExerciseProgressionItem[]; usedFallback: boolean; sessions: number }
+  >();
+
+  for (const [exerciseId, sessMap] of byExerciseSession.entries()) {
+    const exMeta = exerciseLookup.get(exerciseId);
+    if (!exMeta) continue;
+
+    const primaryGroup = getPrimaryMuscleGroup(exMeta);
+    const timeline = Array.from(sessMap.values()).sort((a, b) =>
+      a.dateKey.localeCompare(b.dateKey)
+    );
+    if (timeline.length < 2) continue;
+
+    // Calcola media mobile su 3 sedute per ogni punto
+    const rawValues = timeline.map((t) => t.bestE1RM);
+    const smoothed = timeline.map((t, idx) => ({
+      dateKey: t.dateKey,
+      value: computeMovingAverage(rawValues, idx, 3),
+    }));
+
+    const currentPoint = smoothed[smoothed.length - 1];
+
+    // Trova il punto di baseline più vicino prima o al cutoff; altrimenti prima seduta utile
+    let baselineIdx = -1;
+    let usedFallback = false;
+    for (let i = smoothed.length - 2; i >= 0; i--) {
+      if (smoothed[i].dateKey <= cutoffKey) {
+        baselineIdx = i;
+        break;
+      }
+    }
+    if (baselineIdx === -1) {
+      baselineIdx = 0;
+      usedFallback = true;
+    }
+
+    const baselinePoint = smoothed[baselineIdx];
+    if (baselinePoint.value <= 0) continue;
+
+    const deltaKg = round1(currentPoint.value - baselinePoint.value);
+    const deltaPct = round1((deltaKg / baselinePoint.value) * 100);
+
+    const entry: ExerciseProgressionItem = {
+      exerciseId,
+      exerciseName: exMeta.name || timeline[0].exerciseName,
+      baselineE1RM: baselinePoint.value,
+      currentE1RM: currentPoint.value,
+      deltaPct,
+      deltaKg,
+      sessionsCount: timeline.length,
+    };
+
+    const curr = byGroup.get(primaryGroup) ?? { items: [], usedFallback: false, sessions: 0 };
+    curr.items.push(entry);
+    curr.usedFallback = curr.usedFallback || usedFallback;
+    curr.sessions += timeline.length;
+    byGroup.set(primaryGroup, curr);
+  }
+
+  const results: MuscleProgressionRow[] = [];
+
+  for (const [group, data] of byGroup.entries()) {
+    const totalWeight = data.items.reduce((acc, it) => acc + it.sessionsCount, 0);
+    const weightedPct =
+      totalWeight > 0
+        ? data.items.reduce((acc, it) => acc + it.deltaPct * it.sessionsCount, 0) / totalWeight
+        : 0;
+    const meta = getMuscleGroupMeta(group);
+    results.push({
+      group,
+      label: meta.label,
+      color: meta.color,
+      deltaPct: round1(weightedPct),
+      exercisesCount: data.items.length,
+      sessionsCount: data.sessions,
+      usedFallbackWindow: data.usedFallback,
+      exerciseBreakdown: [...data.items].sort((a, b) => b.deltaPct - a.deltaPct),
+    });
+  }
+
+  results.sort((a, b) => b.deltaPct - a.deltaPct);
+  return results;
+}

@@ -62,7 +62,11 @@ export class SqliteExerciseRepository implements ExerciseRepository {
       params.push(q, q, q);
     }
 
-    if (filter?.muscle && filter.muscle !== 'all') {
+    if (filter?.muscles && filter.muscles.length > 0) {
+      const placeholders = filter.muscles.map(() => '?').join(', ');
+      clauses.push(`LOWER(primary_muscle) IN (${placeholders})`);
+      params.push(...filter.muscles.map((m) => m.toLowerCase()));
+    } else if (filter?.muscle && filter.muscle !== 'all') {
       clauses.push('LOWER(primary_muscle) = ?');
       params.push(filter.muscle.toLowerCase());
     }

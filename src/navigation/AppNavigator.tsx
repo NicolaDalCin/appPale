@@ -26,6 +26,7 @@ import { ProgressSocialScreen } from '../screens/ProgressSocialScreen';
 import { ProgressPhotoCaptureScreen } from '../screens/ProgressPhotoCaptureScreen';
 import { PhotoCompareScreen } from '../screens/PhotoCompareScreen';
 import { PhotoDetailScreen } from '../screens/PhotoDetailScreen';
+import { MuscleRecapScreen } from '../screens/MuscleRecapScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
 import type { MainTabParamList, RootStackParamList } from './types';
 
@@ -173,6 +174,11 @@ export function AppNavigator() {
           name="PhotoDetail"
           component={PhotoDetailScreen}
           options={{ title: 'Dettaglio Foto Progresso' }}
+        />
+        <Stack.Screen
+          name="MuscleRecap"
+          component={MuscleRecapScreen}
+          options={{ title: 'Recap Distretti' }}
         />
       </Stack.Navigator>
     </NavigationContainer>

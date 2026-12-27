@@ -1,32 +1,32 @@
 import { Platform, TextStyle } from 'react-native';
 
 export const colors = {
-  bg: '#0B0D10',
-  surface1: '#15181E',
-  surface2: '#1C212A',
-  surface3: '#232936',
-  border: '#262B35',
-  borderStrong: '#333B4A',
+  bg: '#0C0E12',
+  surface1: '#14171D',
+  surface2: '#1B1F27',
+  surface3: '#232833',
+  border: '#20252E',
+  borderStrong: '#2D3440',
   accent: '#A3E635',
   accentPressed: '#8FCC29',
-  accentMuted: 'rgba(163, 230, 53, 0.14)',
-  accentBorder: 'rgba(163, 230, 53, 0.38)',
+  accentMuted: 'rgba(163, 230, 53, 0.12)',
+  accentBorder: 'rgba(163, 230, 53, 0.30)',
   onAccent: '#0B0D10',
   secondary: '#38BDF8',
-  secondaryMuted: 'rgba(56, 189, 248, 0.14)',
-  secondaryBorder: 'rgba(56, 189, 248, 0.38)',
+  secondaryMuted: 'rgba(56, 189, 248, 0.12)',
+  secondaryBorder: 'rgba(56, 189, 248, 0.30)',
   onSecondary: '#0B0D10',
   warning: '#F59E0B',
   warningMuted: 'rgba(245, 158, 11, 0.14)',
   danger: '#F87171',
-  dangerMuted: 'rgba(248, 113, 113, 0.14)',
+  dangerMuted: 'rgba(248, 113, 113, 0.12)',
   success: '#34D399',
-  successMuted: 'rgba(52, 211, 153, 0.14)',
-  textPrimary: '#F1F5F9',
-  textSecondary: '#94A3B8',
-  textMuted: '#64748B',
-  overlay: 'rgba(11, 13, 16, 0.82)',
-  imageOutline: 'rgba(255, 255, 255, 0.1)',
+  successMuted: 'rgba(52, 211, 153, 0.12)',
+  textPrimary: '#F3F6FA',
+  textSecondary: '#9BA4B5',
+  textMuted: '#687386',
+  overlay: 'rgba(12, 14, 18, 0.84)',
+  imageOutline: 'rgba(255, 255, 255, 0.08)',
 } as const;
 
 export const spacing = {
@@ -41,13 +41,12 @@ export const spacing = {
   huge: 48,
 } as const;
 
-// Concentric radius rule: outerRadius = innerRadius + padding
 export const radii = {
   xs: 6,
   sm: 8,
   control: 12,
   inner: 12,
-  card: 20,
+  card: 18,
   sheet: 24,
   pill: 999,
 } as const;
@@ -61,7 +60,7 @@ export const motion = {
   fast: 150,
   normal: 220,
   slow: 300,
-  pressScale: 0.96,
+  pressScale: 0.97,
 } as const;
 
 export const monoFontFamily = Platform.select({
@@ -72,52 +71,51 @@ export const monoFontFamily = Platform.select({
 
 export const typography = {
   display: {
-    fontSize: 30,
-    lineHeight: 36,
+    fontSize: 28,
+    lineHeight: 34,
     fontWeight: '700',
-    letterSpacing: -0.6,
+    letterSpacing: -0.5,
     color: colors.textPrimary,
   } as TextStyle,
   title: {
-    fontSize: 22,
-    lineHeight: 28,
+    fontSize: 21,
+    lineHeight: 27,
     fontWeight: '700',
-    letterSpacing: -0.4,
+    letterSpacing: -0.35,
     color: colors.textPrimary,
   } as TextStyle,
   section: {
     fontSize: 16,
     lineHeight: 22,
     fontWeight: '600',
-    letterSpacing: -0.2,
+    letterSpacing: -0.15,
     color: colors.textPrimary,
   } as TextStyle,
   body: {
-    fontSize: 14,
-    lineHeight: 21,
+    fontSize: 15,
+    lineHeight: 22,
     fontWeight: '400',
     color: colors.textPrimary,
   } as TextStyle,
   bodyMedium: {
-    fontSize: 14,
+    fontSize: 15,
     lineHeight: 20,
     fontWeight: '600',
     color: colors.textPrimary,
   } as TextStyle,
   caption: {
     fontSize: 13,
-    lineHeight: 18,
+    lineHeight: 19,
     fontWeight: '400',
     color: colors.textSecondary,
   } as TextStyle,
   monoLabel: {
-    fontFamily: monoFontFamily,
     fontSize: 11,
     lineHeight: 14,
     fontWeight: '600',
-    letterSpacing: 0.9,
+    letterSpacing: 0.35,
     textTransform: 'uppercase',
-    color: colors.textSecondary,
+    color: colors.textMuted,
   } as TextStyle,
   metricValue: {
     fontSize: 24,

@@ -19,6 +19,7 @@ export interface Exercise {
 export interface ExerciseFilter {
   query?: string;
   muscle?: string;
+  muscles?: string[];
   equipment?: string;
   level?: string;
   onlyCustom?: boolean;

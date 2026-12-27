@@ -28,13 +28,24 @@ import {
   analyzeForceCurve,
   getResistanceTypeLabel,
 } from '../services/biomechanics/biomechanicsEngine';
+import type { ExerciseBaseline } from '../services/analytics/progressionEngine';
 import type { BiomechanicsProfile, Exercise } from '../types/models';
+import {
+  MUSCLE_GROUPS,
+  QUICK_EQUIPMENT_FILTERS,
+  getEquipmentLabelIt,
+  getMuscleGroupMeta,
+  getMuscleLabelIt,
+  getPrimaryMuscleGroup,
+  getRawMusclesForGroup,
+  type MuscleGroupId,
+} from '../utils/muscles';
 import { colors, radii, spacing, typography } from '../theme/tokens';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { TactileButton } from '../components/ui/TactileButton';
 import { ChipFilter } from '../components/ui/ChipFilter';
-import { MonoLabel } from '../components/ui/MonoLabel';
 import { EmptyState } from '../components/ui/EmptyState';
+import { ExerciseThumbnail } from '../components/exercises/ExerciseThumbnail';
 import type { RootStackParamList } from '../navigation/types';
 
 type RootNav = NativeStackNavigationProp<RootStackParamList>;
@@ -45,11 +56,10 @@ export function ExercisesScreen() {
 
   // Library state
   const [query, setQuery] = useState('');
-  const [muscle, setMuscle] = useState('all');
+  const [groupFilter, setGroupFilter] = useState<MuscleGroupId | 'all'>('all');
   const [equipment, setEquipment] = useState('all');
-  const [muscles, setMuscles] = useState<string[]>([]);
-  const [equipOptions, setEquipOptions] = useState<string[]>([]);
   const [exercises, setExercises] = useState<Exercise[]>([]);
+  const [summaryMap, setSummaryMap] = useState<Record<string, ExerciseBaseline>>({});
   const [totalCount, setTotalCount] = useState(0);
 
   // Biomechanics profiles state
@@ -64,26 +74,25 @@ export function ExercisesScreen() {
 
   const loadMeta = useCallback(async () => {
     const svc = getServices();
-    const [opts, cnt, bios] = await Promise.all([
-      svc.exercises.getFilterOptions(),
+    const [cnt, bios, map] = await Promise.all([
       svc.exercises.count(),
       svc.biomechanics.listProfiles(),
+      svc.workouts.getExerciseSummaryMap(),
     ]);
-    setMuscles(opts.muscles);
-    setEquipOptions(opts.equipment);
     setTotalCount(cnt);
     setProfiles(bios);
+    setSummaryMap(map);
   }, []);
 
   const loadExercises = useCallback(async () => {
     const list = await getServices().exercises.search({
       query,
-      muscle,
+      muscles: groupFilter === 'all' ? undefined : getRawMusclesForGroup(groupFilter),
       equipment,
-      limit: 80,
+      limit: 120,
     });
     setExercises(list);
-  }, [query, muscle, equipment]);
+  }, [query, groupFilter, equipment]);
 
   useFocusEffect(
     useCallback(() => {
@@ -98,7 +107,7 @@ export function ExercisesScreen() {
 
   const handleCreateCustom = async () => {
     if (!customName.trim()) {
-      Alert.alert('Nome richiesto', 'Inserisci il nome dell’esercizio personalizzato.');
+      Alert.alert('Nome richiesto', 'Inserisci il nome dell’esercizio.');
       return;
     }
     await getServices().exercises.createCustom({
@@ -137,17 +146,16 @@ export function ExercisesScreen() {
     ]);
   };
 
+  const hasFilters = groupFilter !== 'all' || equipment !== 'all' || query.trim().length > 0;
+
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.header}>
-        <View>
-          <MonoLabel color={colors.accent}>OFFLINE DB · {totalCount} Esercizi</MonoLabel>
-          <Text style={styles.title}>Esercizi & Leve</Text>
-        </View>
+        <Text style={styles.title}>Esercizi</Text>
         {tab === 'library' ? (
           <Pressable
             onPress={() => setCreateOpen(true)}
-            style={styles.addBtn}
+            style={styles.headerBtn}
             accessibilityLabel="Crea esercizio personalizzato"
           >
             <Plus size={20} color={colors.textPrimary} />
@@ -155,15 +163,15 @@ export function ExercisesScreen() {
         ) : (
           <Pressable
             onPress={() => nav.navigate('MachineScanner')}
-            style={[styles.addBtn, { borderColor: colors.accentBorder, backgroundColor: colors.accentMuted }]}
+            style={[styles.headerBtn, styles.headerBtnAccent]}
             accessibilityLabel="Scansiona macchinario"
           >
-            <ScanLine size={20} color={colors.accent} />
+            <ScanLine size={19} color={colors.accent} />
           </Pressable>
         )}
       </View>
 
-      {/* Segmented sub-tabs */}
+      {/* Switch pulito Libreria / Leve */}
       <View style={styles.segment}>
         <Pressable
           onPress={() => setTab('library')}
@@ -191,7 +199,7 @@ export function ExercisesScreen() {
               style={styles.searchInput}
               value={query}
               onChangeText={setQuery}
-              placeholder="Cerca esercizio, muscolo o attrezzo..."
+              placeholder="Cerca panca, row, squat..."
               placeholderTextColor={colors.textMuted}
             />
             {query ? (
@@ -201,18 +209,7 @@ export function ExercisesScreen() {
             ) : null}
           </View>
 
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.filterRow}
-            style={styles.filterScroll}
-          >
-            <ChipFilter label="Tutti i muscoli" active={muscle === 'all'} onPress={() => setMuscle('all')} />
-            {muscles.slice(0, 14).map((m) => (
-              <ChipFilter key={m} label={m} active={muscle === m} onPress={() => setMuscle(m)} />
-            ))}
-          </ScrollView>
-
+          {/* Filtri distretto muscolare in italiano */}
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -220,54 +217,111 @@ export function ExercisesScreen() {
             style={styles.filterScroll}
           >
             <ChipFilter
-              label="Ogni attrezzatura"
-              active={equipment === 'all'}
-              onPress={() => setEquipment('all')}
-              tone="secondary"
+              label="Tutti"
+              active={groupFilter === 'all'}
+              onPress={() => setGroupFilter('all')}
             />
-            {equipOptions.slice(0, 10).map((eq) => (
+            {MUSCLE_GROUPS.map((g) => (
               <ChipFilter
-                key={eq}
-                label={eq}
-                active={equipment === eq}
-                onPress={() => setEquipment(eq)}
+                key={g.id}
+                label={g.shortLabel}
+                active={groupFilter === g.id}
+                onPress={() => setGroupFilter(g.id)}
+              />
+            ))}
+          </ScrollView>
+
+          {/* Filtri attrezzatura in italiano */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterRow}
+            style={styles.filterScroll}
+          >
+            {QUICK_EQUIPMENT_FILTERS.map((eq) => (
+              <ChipFilter
+                key={eq.id}
+                label={eq.label}
+                active={equipment === eq.id}
+                onPress={() => setEquipment(eq.id)}
                 tone="secondary"
               />
             ))}
           </ScrollView>
 
+          <View style={styles.countRow}>
+            <Text style={styles.countText}>
+              {exercises.length} risultati{exercises.length >= 120 ? ' (primi 120)' : ''}
+            </Text>
+            {hasFilters ? (
+              <Pressable
+                onPress={() => {
+                  setQuery('');
+                  setGroupFilter('all');
+                  setEquipment('all');
+                }}
+                hitSlop={8}
+              >
+                <Text style={styles.resetText}>Azzera filtri</Text>
+              </Pressable>
+            ) : null}
+          </View>
+
+          {/* Lista pulita con foto reale + icona muscolo fallback */}
           <FlatList
             data={exercises}
             keyExtractor={(item) => item.id}
             contentContainerStyle={styles.listContent}
-            renderItem={({ item }) => (
-              <Pressable
-                onPress={() => nav.navigate('ExerciseDetail', { exerciseId: item.id, exercise: item })}
-                style={styles.exRow}
-              >
-                <View style={styles.exInfo}>
-                  <View style={styles.exTitleLine}>
-                    <Text style={styles.exName} numberOfLines={1}>
+            ItemSeparatorComponent={() => <View style={styles.separator} />}
+            renderItem={({ item }) => {
+              const baseline = summaryMap[item.id];
+              const groupMeta = getMuscleGroupMeta(getPrimaryMuscleGroup(item));
+              return (
+                <Pressable
+                  onPress={() =>
+                    nav.navigate('ExerciseDetail', { exerciseId: item.id, exercise: item })
+                  }
+                  style={({ pressed }) => [styles.exRow, pressed && styles.exRowPressed]}
+                >
+                  <ExerciseThumbnail exercise={item} size={58} borderRadius={12} />
+                  <View style={styles.exInfo}>
+                    <Text style={styles.exName} numberOfLines={2}>
                       {item.name}
                     </Text>
-                    {item.isCustom ? (
-                      <View style={styles.customBadge}>
-                        <Text style={styles.customBadgeText}>CUSTOM</Text>
+                    <View style={styles.exMetaRow}>
+                      <Text style={[styles.muscleTag, { color: groupMeta.color }]}>
+                        {getMuscleLabelIt(item.primaryMuscles[0])}
+                      </Text>
+                      <Text style={styles.dotSep}>·</Text>
+                      <Text style={styles.exMeta}>
+                        {getEquipmentLabelIt(item.equipment)}
+                      </Text>
+                      {item.isCustom ? (
+                        <>
+                          <Text style={styles.dotSep}>·</Text>
+                          <Text style={styles.customTxt}>Personale</Text>
+                        </>
+                      ) : null}
+                    </View>
+                  </View>
+
+                  <View style={styles.exRight}>
+                    {baseline?.bestE1RM ? (
+                      <View style={styles.prPill}>
+                        <Text style={styles.prPillVal}>{baseline.bestE1RM}</Text>
+                        <Text style={styles.prPillLbl}>1RM</Text>
                       </View>
                     ) : null}
+                    <ChevronRight size={18} color={colors.textMuted} />
                   </View>
-                  <Text style={styles.exMeta} numberOfLines={1}>
-                    {item.primaryMuscles.join(', ')} · {item.equipment ?? 'body only'} · {item.level}
-                  </Text>
-                </View>
-                <ChevronRight size={18} color={colors.textMuted} />
-              </Pressable>
-            )}
+                </Pressable>
+              );
+            }}
             ListEmptyComponent={
               <EmptyState
                 icon={<Search size={20} color={colors.textSecondary} />}
                 title="Nessun esercizio trovato"
-                description="Prova a cambiare parola chiave o filtri, oppure crea un esercizio personalizzato."
+                description="Prova un altro distretto o crea un esercizio personalizzato."
                 actionLabel="Crea esercizio"
                 onAction={() => setCreateOpen(true)}
               />
@@ -278,7 +332,7 @@ export function ExercisesScreen() {
         <ScrollView contentContainerStyle={styles.bioContent} showsVerticalScrollIndicator={false}>
           <View style={styles.bioActionRow}>
             <TactileButton
-              label="Scanner AI Macchinario"
+              label="Scansiona Macchinario"
               onPress={() => nav.navigate('MachineScanner')}
               icon={<ScanLine size={16} color={colors.onAccent} />}
               style={{ flex: 1 }}
@@ -316,20 +370,20 @@ export function ExercisesScreen() {
                   </View>
 
                   <View style={styles.bioMetricsRow}>
-                    <View style={styles.metricPill}>
-                      <MonoLabel>PICCO / 10 KG</MonoLabel>
-                      <Text style={styles.metricPillVal}>{norm.peakForceN.toFixed(1)} N</Text>
+                    <View style={styles.bioStat}>
+                      <Text style={styles.bioStatLbl}>Picco / 10 kg</Text>
+                      <Text style={styles.bioStatVal}>{norm.peakForceN.toFixed(0)} N</Text>
                     </View>
-                    <View style={styles.metricPill}>
-                      <MonoLabel>LAVORO (W)</MonoLabel>
-                      <Text style={[styles.metricPillVal, { color: colors.accent }]}>
-                        {norm.workPerRepJ.toFixed(1)} J
+                    <View style={styles.bioStat}>
+                      <Text style={styles.bioStatLbl}>Lavoro</Text>
+                      <Text style={[styles.bioStatVal, { color: colors.accent }]}>
+                        {norm.workPerRepJ.toFixed(0)} J
                       </Text>
                     </View>
-                    <View style={styles.metricPill}>
-                      <MonoLabel>POTENZA</MonoLabel>
-                      <Text style={[styles.metricPillVal, { color: colors.secondary }]}>
-                        {norm.avgPowerW.toFixed(1)} W
+                    <View style={styles.bioStat}>
+                      <Text style={styles.bioStatLbl}>Potenza</Text>
+                      <Text style={[styles.bioStatVal, { color: colors.secondary }]}>
+                        {norm.avgPowerW.toFixed(0)} W
                       </Text>
                     </View>
                   </View>
@@ -352,55 +406,60 @@ export function ExercisesScreen() {
         <SafeAreaView style={styles.modalSafe}>
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>Nuovo esercizio</Text>
-            <Pressable onPress={() => setCreateOpen(false)} style={styles.addBtn}>
+            <Pressable onPress={() => setCreateOpen(false)} style={styles.headerBtn}>
               <X size={20} color={colors.textPrimary} />
             </Pressable>
           </View>
           <ScrollView contentContainerStyle={styles.modalBody} keyboardShouldPersistTaps="handled">
             <View style={styles.field}>
-              <MonoLabel>NOME ESERCIZIO</MonoLabel>
+              <Text style={styles.fieldLabel}>Nome esercizio</Text>
               <TextInput
                 style={styles.input}
                 value={customName}
                 onChangeText={setCustomName}
-                placeholder="Es. Row Convergente Palestra X"
+                placeholder="Es. Row convergente Technogym"
                 placeholderTextColor={colors.textMuted}
               />
             </View>
             <View style={styles.field}>
-              <MonoLabel>MUSCOLO PRIMARIO</MonoLabel>
-              <TextInput
-                style={styles.input}
-                value={customMuscle}
-                onChangeText={setCustomMuscle}
-                placeholder="Es. lats, chest, quadriceps"
-                placeholderTextColor={colors.textMuted}
-                autoCapitalize="none"
-              />
+              <Text style={styles.fieldLabel}>Muscolo principale</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: spacing.sm }}>
+                {MUSCLE_GROUPS.map((g) => (
+                  <ChipFilter
+                    key={g.id}
+                    label={g.shortLabel}
+                    active={customMuscle === g.rawMuscles[0]}
+                    onPress={() => setCustomMuscle(g.rawMuscles[0])}
+                  />
+                ))}
+              </ScrollView>
             </View>
             <View style={styles.field}>
-              <MonoLabel>ATTREZZATURA</MonoLabel>
-              <TextInput
-                style={styles.input}
-                value={customEquip}
-                onChangeText={setCustomEquip}
-                placeholder="Es. machine, cable, barbell"
-                placeholderTextColor={colors.textMuted}
-                autoCapitalize="none"
-              />
+              <Text style={styles.fieldLabel}>Attrezzatura</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: spacing.sm }}>
+                {QUICK_EQUIPMENT_FILTERS.filter((e) => e.id !== 'all').map((eq) => (
+                  <ChipFilter
+                    key={eq.id}
+                    label={eq.label}
+                    active={customEquip === eq.id}
+                    onPress={() => setCustomEquip(eq.id)}
+                    tone="secondary"
+                  />
+                ))}
+              </ScrollView>
             </View>
             <View style={styles.field}>
-              <MonoLabel>ISTRUZIONI (UNA PER RIGA)</MonoLabel>
+              <Text style={styles.fieldLabel}>Note o istruzioni (una per riga)</Text>
               <TextInput
                 style={[styles.input, { minHeight: 110, textAlignVertical: 'top', paddingTop: 12 }]}
                 value={customInstr}
                 onChangeText={setCustomInstr}
-                placeholder="Imposta il sedile...\nEsegui la trazione controllando la fase eccentrica..."
+                placeholder="Imposta altezza sedile...\nControlla il ritorno..."
                 placeholderTextColor={colors.textMuted}
                 multiline
               />
             </View>
-            <TactileButton label="Salva nel Database Locale" onPress={handleCreateCustom} />
+            <TactileButton label="Salva esercizio" onPress={handleCreateCustom} />
           </ScrollView>
         </SafeAreaView>
       </Modal>
@@ -418,22 +477,25 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: spacing.lg,
-    paddingTop: spacing.lg,
-    paddingBottom: spacing.md,
+    paddingTop: spacing.md,
+    paddingBottom: spacing.sm,
   },
   title: {
     ...typography.display,
-    fontSize: 28,
   },
-  addBtn: {
-    width: 48,
-    height: 48,
-    borderRadius: radii.control,
+  headerBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: radii.pill,
     backgroundColor: colors.surface1,
     borderWidth: 1,
     borderColor: colors.border,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  headerBtnAccent: {
+    borderColor: colors.accentBorder,
+    backgroundColor: colors.accentMuted,
   },
   segment: {
     flexDirection: 'row',
@@ -441,15 +503,13 @@ const styles = StyleSheet.create({
     marginBottom: spacing.md,
     backgroundColor: colors.surface1,
     borderRadius: radii.control,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: 4,
-    gap: 4,
+    padding: 3,
+    gap: 3,
   },
   segBtn: {
     flex: 1,
-    minHeight: 40,
-    borderRadius: radii.sm,
+    minHeight: 38,
+    borderRadius: radii.sm + 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -466,19 +526,19 @@ const styles = StyleSheet.create({
   },
   body: {
     flex: 1,
-    gap: spacing.sm,
   },
   searchWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
     marginHorizontal: spacing.lg,
+    marginBottom: spacing.sm,
     paddingHorizontal: spacing.md,
-    minHeight: 48,
+    minHeight: 46,
     borderRadius: radii.control,
     backgroundColor: colors.surface1,
     borderWidth: 1,
-    borderColor: colors.borderStrong,
+    borderColor: colors.border,
   },
   searchInput: {
     flex: 1,
@@ -486,58 +546,106 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   filterScroll: {
-    maxHeight: 44,
+    maxHeight: 42,
     flexGrow: 0,
+    marginBottom: spacing.xs,
   },
   filterRow: {
     paddingHorizontal: spacing.lg,
-    gap: spacing.sm,
+    gap: spacing.xs + 2,
     alignItems: 'center',
   },
+  countRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.xs + 2,
+  },
+  countText: {
+    fontSize: 12,
+    color: colors.textMuted,
+    fontVariant: ['tabular-nums'],
+  },
+  resetText: {
+    fontSize: 12,
+    color: colors.accent,
+    fontWeight: '600',
+  },
   listContent: {
-    padding: spacing.lg,
-    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
     paddingBottom: spacing.xxxl,
+  },
+  separator: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.border,
+    marginLeft: 70,
   },
   exRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: colors.surface1,
-    borderRadius: radii.inner,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.md,
-    minHeight: 62,
-    gap: spacing.sm,
+    paddingVertical: spacing.md,
+    gap: spacing.md,
+    minHeight: 74,
+  },
+  exRowPressed: {
+    opacity: 0.72,
   },
   exInfo: {
     flex: 1,
-    gap: 3,
-  },
-  exTitleLine: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
+    gap: 4,
   },
   exName: {
-    ...typography.bodyMedium,
-    flexShrink: 1,
+    fontSize: 15,
+    lineHeight: 20,
+    fontWeight: '600',
+    color: colors.textPrimary,
   },
-  customBadge: {
-    backgroundColor: colors.accentMuted,
-    borderRadius: 4,
-    paddingHorizontal: 5,
-    paddingVertical: 1,
+  exMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 5,
   },
-  customBadgeText: {
-    fontSize: 9,
-    fontWeight: '700',
-    color: colors.accent,
+  muscleTag: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  dotSep: {
+    fontSize: 12,
+    color: colors.textMuted,
   },
   exMeta: {
     fontSize: 12,
     color: colors.textSecondary,
-    textTransform: 'capitalize',
+  },
+  customTxt: {
+    fontSize: 12,
+    color: colors.accent,
+    fontWeight: '500',
+  },
+  exRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  prPill: {
+    alignItems: 'flex-end',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: radii.sm,
+    backgroundColor: colors.surface1,
+  },
+  prPillVal: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.textPrimary,
+    fontVariant: ['tabular-nums'],
+  },
+  prPillLbl: {
+    fontSize: 9,
+    fontWeight: '600',
+    color: colors.textMuted,
   },
   bioContent: {
     padding: spacing.lg,
@@ -560,7 +668,7 @@ const styles = StyleSheet.create({
     ...typography.section,
   },
   bioSub: {
-    fontSize: 12,
+    fontSize: 13,
     color: colors.textSecondary,
   },
   delBtn: {
@@ -573,19 +681,20 @@ const styles = StyleSheet.create({
   },
   bioMetricsRow: {
     flexDirection: 'row',
-    gap: spacing.sm,
+    justifyContent: 'space-between',
+    paddingTop: spacing.sm,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
   },
-  metricPill: {
-    flex: 1,
-    backgroundColor: colors.bg,
-    borderRadius: radii.inner,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.sm,
+  bioStat: {
     gap: 2,
   },
-  metricPillVal: {
-    fontSize: 15,
+  bioStatLbl: {
+    fontSize: 11,
+    color: colors.textMuted,
+  },
+  bioStatVal: {
+    fontSize: 16,
     fontWeight: '700',
     color: colors.textPrimary,
     fontVariant: ['tabular-nums'],
@@ -605,14 +714,19 @@ const styles = StyleSheet.create({
     ...typography.title,
   },
   modalBody: {
-    gap: spacing.md,
+    gap: spacing.lg,
     paddingBottom: spacing.xxl,
   },
   field: {
-    gap: spacing.xs,
+    gap: spacing.xs + 2,
+  },
+  fieldLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.textSecondary,
   },
   input: {
-    backgroundColor: colors.surface2,
+    backgroundColor: colors.surface1,
     borderRadius: radii.control,
     borderWidth: 1,
     borderColor: colors.borderStrong,

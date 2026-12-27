@@ -22,9 +22,16 @@ import {
   Search,
   Timer,
   Trash2,
+  Trophy,
   X,
 } from 'lucide-react-native';
 import { getServices } from '../services';
+import {
+  detectSetPRs,
+  updateBaselineWithSet,
+  type ExerciseBaseline,
+  type PRReward,
+} from '../services/analytics/progressionEngine';
 import type {
   Exercise,
   LastExercisePerformance,
@@ -33,10 +40,12 @@ import type {
 } from '../types/models';
 import { createId } from '../utils/id';
 import { formatDuration } from '../utils/exifDate';
+import { getEquipmentLabelIt, getMuscleLabelIt } from '../utils/muscles';
 import { colors, radii, spacing, typography } from '../theme/tokens';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { TactileButton } from '../components/ui/TactileButton';
-import { MonoLabel } from '../components/ui/MonoLabel';
+import { ExerciseThumbnail } from '../components/exercises/ExerciseThumbnail';
+import { PRRewardToast } from '../components/workout/PRRewardToast';
 import type { RootStackParamList } from '../navigation/types';
 
 type RouteT = RouteProp<RootStackParamList, 'ActiveWorkout'>;
@@ -57,6 +66,18 @@ export function ActiveWorkoutScreen() {
   const [restRunning, setRestRunning] = useState(false);
   const [prevPerfMap, setPrevPerfMap] = useState<Record<string, LastExercisePerformance | null>>({});
 
+  // PR tracking & motivational rewards
+  const [baselineMap, setBaselineMap] = useState<Record<string, ExerciseBaseline>>({});
+  const [prSetIds, setPrSetIds] = useState<Record<string, boolean>>({});
+  const [sessionPRs, setSessionPRs] = useState<PRReward[]>([]);
+  const [toastRewards, setToastRewards] = useState<PRReward[]>([]);
+  const [finishSummary, setFinishSummary] = useState<{
+    durationSec: number;
+    totalVolumeKg: number;
+    setsDone: number;
+    prs: PRReward[];
+  } | null>(null);
+
   // Exercise picker modal
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState('');
@@ -72,9 +93,12 @@ export function ActiveWorkoutScreen() {
       s = await svc.workouts.getActiveSession();
     }
     if (!s) {
-      s = await svc.workouts.startSession(null, 'Allenamento Libero');
+      s = await svc.workouts.startSession(null, 'Allenamento libero');
     }
     setSession(s);
+
+    const [summaryMap] = await Promise.all([svc.workouts.getExerciseSummaryMap()]);
+    setBaselineMap(summaryMap);
 
     const uniqueIds = Array.from(new Set(s.sets.map((x) => x.exerciseId)));
     const map: Record<string, LastExercisePerformance | null> = {};
@@ -90,7 +114,6 @@ export function ActiveWorkoutScreen() {
     }, [loadSession])
   );
 
-  // Elapsed session timer
   useEffect(() => {
     if (!session) return;
     const tick = () => {
@@ -102,7 +125,6 @@ export function ActiveWorkoutScreen() {
     return () => clearInterval(timer);
   }, [session?.startedAt]);
 
-  // Automatic rest timer
   useEffect(() => {
     if (!restRunning) return;
     const id = setInterval(() => {
@@ -118,11 +140,10 @@ export function ActiveWorkoutScreen() {
     return () => clearInterval(id);
   }, [restRunning]);
 
-  // Picker search
   useEffect(() => {
     if (!pickerOpen) return;
     getServices()
-      .exercises.search({ query: pickerQuery, limit: 35 })
+      .exercises.search({ query: pickerQuery, limit: 45 })
       .then(setPickerResults)
       .catch(() => {});
   }, [pickerOpen, pickerQuery]);
@@ -156,10 +177,28 @@ export function ActiveWorkoutScreen() {
           }
         : prev
     );
+
     if (triggerRest && saved.completed) {
+      const currentBase = baselineMap[saved.exerciseId];
+      const detected = detectSetPRs(saved, currentBase);
+      if (detected.length > 0) {
+        setPrSetIds((prev) => ({ ...prev, [saved.id]: true }));
+        setSessionPRs((prev) => [...detected, ...prev]);
+        setToastRewards(detected);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      } else {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      }
+
+      if (saved.weightKg > 0 && saved.reps > 0) {
+        setBaselineMap((prev) => ({
+          ...prev,
+          [saved.exerciseId]: updateBaselineWithSet(prev[saved.exerciseId], saved),
+        }));
+      }
+
       setRestLeftSec(saved.restSeconds || 90);
       setRestRunning(true);
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     }
   };
 
@@ -219,21 +258,26 @@ export function ActiveWorkoutScreen() {
     setPickerQuery('');
   };
 
-  const handleFinish = () => {
+  const handleFinish = async () => {
     if (!session) return;
     const doneCount = session.sets.filter((s) => s.completed).length;
     Alert.alert(
       'Concludi allenamento',
       doneCount > 0
         ? `Hai completato ${doneCount} serie. Vuoi salvare la sessione?`
-        : 'Nessuna serie marcata come completata. Vuoi salvare comunque?',
+        : 'Nessuna serie segnata come completata. Vuoi salvare comunque?',
       [
         { text: 'Annulla', style: 'cancel' },
         {
           text: 'Salva e chiudi',
           onPress: async () => {
-            await getServices().workouts.finishSession(session.id);
-            nav.goBack();
+            const finished = await getServices().workouts.finishSession(session.id);
+            setFinishSummary({
+              durationSec: finished.durationSec,
+              totalVolumeKg: finished.totalVolumeKg,
+              setsDone: doneCount,
+              prs: sessionPRs,
+            });
           },
         },
       ]
@@ -271,31 +315,39 @@ export function ActiveWorkoutScreen() {
 
   return (
     <SafeAreaView style={styles.safe} edges={['bottom']}>
-      {/* Barra superiore telemetrica */}
+      {/* Toast Reward PR animato */}
+      <PRRewardToast rewards={toastRewards} onDismiss={() => setToastRewards([])} />
+
+      {/* Barra superiore pulita */}
       <View style={styles.topBar}>
-        <View>
+        <View style={{ flex: 1 }}>
           <Text style={styles.sessionName} numberOfLines={1}>
             {session.name}
           </Text>
           <Text style={styles.liveStats}>
-            {formatDuration(elapsedSec)} · {Math.round(totalVolume).toLocaleString('it-IT')} kg vol.
+            {formatDuration(elapsedSec)} · {Math.round(totalVolume).toLocaleString('it-IT')} kg
+            {sessionPRs.length > 0 ? ` · ${sessionPRs.length} PR` : ''}
           </Text>
         </View>
         <View style={styles.topBtns}>
-          <Pressable onPress={handleDiscard} style={styles.discardBtn} accessibilityLabel="Scarta sessione">
+          <Pressable
+            onPress={handleDiscard}
+            style={styles.discardBtn}
+            accessibilityLabel="Scarta sessione"
+          >
             <Trash2 size={18} color={colors.danger} />
           </Pressable>
           <TactileButton label="Fine" compact onPress={handleFinish} />
         </View>
       </View>
 
-      {/* Banner Timer Recupero Automatico */}
+      {/* Timer Recupero Automatico */}
       {restRunning || restLeftSec > 0 ? (
         <View style={styles.restBanner}>
           <View style={styles.restLeft}>
             <Timer size={18} color={colors.accent} />
             <Text style={styles.restTime}>{formatDuration(restLeftSec)}</Text>
-            <MonoLabel color={colors.accent}>RECUPERO</MonoLabel>
+            <Text style={styles.restLabel}>Recupero</Text>
           </View>
           <View style={styles.restControls}>
             <Pressable
@@ -329,105 +381,125 @@ export function ActiveWorkoutScreen() {
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {groups.map((group) => {
           const prevPerf = prevPerfMap[group.exerciseId];
-          const refWeight = group.sets.find((s) => s.weightKg > 0)?.weightKg ?? prevPerf?.weightKg ?? 40;
+          const refWeight =
+            group.sets.find((s) => s.weightKg > 0)?.weightKg ?? prevPerf?.weightKg ?? 40;
           return (
             <SurfaceCard key={group.exerciseId} style={styles.exCard}>
               <View style={styles.exHeader}>
-                <View style={styles.exTitleWrap}>
+                <Pressable
+                  onPress={() => nav.navigate('ExerciseDetail', { exerciseId: group.exerciseId })}
+                  style={styles.exTitleWrap}
+                >
                   <Text style={styles.exName}>{group.exerciseName}</Text>
                   <Text style={styles.prevHint}>
                     {prevPerf
-                      ? `Prec: ${prevPerf.weightKg} kg × ${prevPerf.reps}${prevPerf.rpe ? ` (RPE ${prevPerf.rpe})` : ''}`
-                      : 'Prima volta in questa app · imposta il carico'}
+                      ? `Ultima volta: ${prevPerf.weightKg} kg × ${prevPerf.reps}${prevPerf.rpe ? ` · RPE ${prevPerf.rpe}` : ''}`
+                      : 'Prima sessione per questo esercizio'}
                   </Text>
-                </View>
+                </Pressable>
+                <Pressable
+                  onPress={() =>
+                    nav.navigate('LoadConverter', {
+                      sourceExerciseName: group.exerciseName,
+                      sourceWeightKg: refWeight,
+                      activeSwap: {
+                        sessionId: session.id,
+                        oldExerciseId: group.exerciseId,
+                        oldExerciseName: group.exerciseName,
+                        currentWeightKg: refWeight,
+                      },
+                    })
+                  }
+                  style={styles.swapBtn}
+                  accessibilityLabel="Sostituisci con equivalente"
+                >
+                  <ArrowLeftRight size={14} color={colors.secondary} />
+                  <Text style={styles.swapText}>Sostituisci</Text>
+                </Pressable>
               </View>
 
-              {/* Pulsante rapido sostituisci con equivalente */}
-              <Pressable
-                onPress={() =>
-                  nav.navigate('LoadConverter', {
-                    sourceExerciseName: group.exerciseName,
-                    sourceWeightKg: refWeight,
-                    activeSwap: {
-                      sessionId: session.id,
-                      oldExerciseId: group.exerciseId,
-                      oldExerciseName: group.exerciseName,
-                      currentWeightKg: refWeight,
-                    },
-                  })
-                }
-                style={styles.swapBtn}
-              >
-                <ArrowLeftRight size={14} color={colors.secondary} />
-                <Text style={styles.swapText}>Sostituisci con equivalente</Text>
-              </Pressable>
-
-              {/* Header colonne */}
               <View style={styles.colHeader}>
                 <Text style={[styles.colLabel, { width: 28 }]}>#</Text>
                 <Text style={[styles.colLabel, { flex: 1 }]}>KG</Text>
                 <Text style={[styles.colLabel, { flex: 1 }]}>REPS</Text>
-                <Text style={[styles.colLabel, { width: 46, textAlign: 'center' }]}>RPE</Text>
-                <Text style={[styles.colLabel, { width: 44, textAlign: 'center' }]}>CED.</Text>
-                <Text style={[styles.colLabel, { width: 48, textAlign: 'center' }]}>OK</Text>
+                <Text style={[styles.colLabel, { width: 44, textAlign: 'center' }]}>RPE</Text>
+                <Text style={[styles.colLabel, { width: 42, textAlign: 'center' }]}>CED</Text>
+                <Text style={[styles.colLabel, { width: 46, textAlign: 'center' }]}>OK</Text>
               </View>
 
-              {group.sets.map((s) => (
-                <View key={s.id} style={[styles.setRow, s.completed && styles.setRowDone]}>
-                  <Pressable onLongPress={() => removeSet(s.id)} style={styles.setNumBox}>
-                    <Text style={styles.setNum}>{s.setNumber}</Text>
-                  </Pressable>
-                  <TextInput
-                    style={styles.numInput}
-                    keyboardType="decimal-pad"
-                    value={s.weightKg === 0 ? '' : String(s.weightKg)}
-                    placeholder="0"
-                    placeholderTextColor={colors.textMuted}
-                    onChangeText={(txt) => {
-                      const val = parseFloat(txt.replace(',', '.'));
-                      updateSet({ ...s, weightKg: Number.isFinite(val) ? val : 0 });
-                    }}
-                  />
-                  <TextInput
-                    style={styles.numInput}
-                    keyboardType="numeric"
-                    value={s.reps === 0 ? '' : String(s.reps)}
-                    placeholder="0"
-                    placeholderTextColor={colors.textMuted}
-                    onChangeText={(txt) => {
-                      const val = parseInt(txt, 10);
-                      updateSet({ ...s, reps: Number.isFinite(val) ? val : 0 });
-                    }}
-                  />
-                  <Pressable
-                    onPress={() => {
-                      const cycle: Array<number | null> = [null, 6, 7, 8, 9, 10];
-                      const nextIdx = (cycle.indexOf(s.rpe) + 1) % cycle.length;
-                      updateSet({ ...s, rpe: cycle[nextIdx] });
-                    }}
-                    style={styles.rpeBtn}
+              {group.sets.map((s) => {
+                const isPR = Boolean(prSetIds[s.id]);
+                return (
+                  <View
+                    key={s.id}
+                    style={[
+                      styles.setRow,
+                      s.completed && styles.setRowDone,
+                      isPR && styles.setRowPR,
+                    ]}
                   >
-                    <Text style={[styles.rpeText, s.rpe != null && { color: colors.secondary }]}>
-                      {s.rpe ?? '-'}
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => updateSet({ ...s, isFailure: !s.isFailure })}
-                    style={[styles.failBtn, s.isFailure && styles.failBtnActive]}
-                    accessibilityLabel="Serie a cedimento"
-                  >
-                    <Flame size={15} color={s.isFailure ? colors.warning : colors.textMuted} />
-                  </Pressable>
-                  <Pressable
-                    onPress={() => updateSet({ ...s, completed: !s.completed }, !s.completed)}
-                    style={[styles.checkBtn, s.completed && styles.checkBtnDone]}
-                    accessibilityLabel="Completa serie"
-                  >
-                    <Check size={18} color={s.completed ? colors.onAccent : colors.textMuted} strokeWidth={2.8} />
-                  </Pressable>
-                </View>
-              ))}
+                    <Pressable onLongPress={() => removeSet(s.id)} style={styles.setNumBox}>
+                      {isPR ? (
+                        <Trophy size={14} color={colors.warning} />
+                      ) : (
+                        <Text style={styles.setNum}>{s.setNumber}</Text>
+                      )}
+                    </Pressable>
+                    <TextInput
+                      style={styles.numInput}
+                      keyboardType="decimal-pad"
+                      value={s.weightKg === 0 ? '' : String(s.weightKg)}
+                      placeholder="0"
+                      placeholderTextColor={colors.textMuted}
+                      onChangeText={(txt) => {
+                        const val = parseFloat(txt.replace(',', '.'));
+                        updateSet({ ...s, weightKg: Number.isFinite(val) ? val : 0 });
+                      }}
+                    />
+                    <TextInput
+                      style={styles.numInput}
+                      keyboardType="numeric"
+                      value={s.reps === 0 ? '' : String(s.reps)}
+                      placeholder="0"
+                      placeholderTextColor={colors.textMuted}
+                      onChangeText={(txt) => {
+                        const val = parseInt(txt, 10);
+                        updateSet({ ...s, reps: Number.isFinite(val) ? val : 0 });
+                      }}
+                    />
+                    <Pressable
+                      onPress={() => {
+                        const cycle: Array<number | null> = [null, 6, 7, 8, 9, 10];
+                        const nextIdx = (cycle.indexOf(s.rpe) + 1) % cycle.length;
+                        updateSet({ ...s, rpe: cycle[nextIdx] });
+                      }}
+                      style={styles.rpeBtn}
+                    >
+                      <Text style={[styles.rpeText, s.rpe != null && { color: colors.secondary }]}>
+                        {s.rpe ?? '-'}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => updateSet({ ...s, isFailure: !s.isFailure })}
+                      style={[styles.failBtn, s.isFailure && styles.failBtnActive]}
+                      accessibilityLabel="Serie a cedimento"
+                    >
+                      <Flame size={15} color={s.isFailure ? colors.warning : colors.textMuted} />
+                    </Pressable>
+                    <Pressable
+                      onPress={() => updateSet({ ...s, completed: !s.completed }, !s.completed)}
+                      style={[styles.checkBtn, s.completed && styles.checkBtnDone]}
+                      accessibilityLabel="Completa serie"
+                    >
+                      <Check
+                        size={18}
+                        color={s.completed ? colors.onAccent : colors.textMuted}
+                        strokeWidth={2.8}
+                      />
+                    </Pressable>
+                  </View>
+                );
+              })}
 
               <Pressable onPress={() => addSetToGroup(group)} style={styles.addSetBtn}>
                 <Plus size={15} color={colors.textSecondary} />
@@ -438,14 +510,14 @@ export function ActiveWorkoutScreen() {
         })}
 
         <TactileButton
-          label="Aggiungi Esercizio"
+          label="Aggiungi esercizio"
           variant="surface"
           icon={<Plus size={18} color={colors.textPrimary} />}
           onPress={() => setPickerOpen(true)}
         />
       </ScrollView>
 
-      {/* Modal Selezione Esercizio */}
+      {/* Modal Selezione Esercizio con Foto */}
       <Modal visible={pickerOpen} animationType="slide" onRequestClose={() => setPickerOpen(false)}>
         <SafeAreaView style={styles.modalSafe}>
           <View style={styles.modalHeader}>
@@ -458,7 +530,7 @@ export function ActiveWorkoutScreen() {
             <Search size={18} color={colors.textMuted} />
             <TextInput
               style={styles.searchInput}
-              placeholder="Cerca in free-exercise-db..."
+              placeholder="Cerca panca, row, squat..."
               placeholderTextColor={colors.textMuted}
               value={pickerQuery}
               onChangeText={setPickerQuery}
@@ -467,14 +539,63 @@ export function ActiveWorkoutScreen() {
           <ScrollView contentContainerStyle={styles.pickerList}>
             {pickerResults.map((ex) => (
               <Pressable key={ex.id} onPress={() => addExercise(ex)} style={styles.pickerItem}>
-                <Text style={styles.pickerName}>{ex.name}</Text>
-                <Text style={styles.pickerMeta}>
-                  {ex.primaryMuscles.join(', ')} · {ex.equipment ?? 'body only'}
-                </Text>
+                <ExerciseThumbnail exercise={ex} size={50} borderRadius={10} />
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={styles.pickerName} numberOfLines={2}>
+                    {ex.name}
+                  </Text>
+                  <Text style={styles.pickerMeta}>
+                    {getMuscleLabelIt(ex.primaryMuscles[0])} · {getEquipmentLabelIt(ex.equipment)}
+                  </Text>
+                </View>
               </Pressable>
             ))}
           </ScrollView>
         </SafeAreaView>
+      </Modal>
+
+      {/* Modal Riepilogo Fine Allenamento & PR Celebrativi */}
+      <Modal visible={finishSummary != null} transparent animationType="fade">
+        <View style={styles.summaryOverlay}>
+          <SurfaceCard elevated style={styles.summaryCard}>
+            <View style={styles.summaryIcon}>
+              <Trophy size={28} color={finishSummary?.prs.length ? colors.warning : colors.accent} />
+            </View>
+            <Text style={styles.summaryTitle}>
+              {finishSummary?.prs.length
+                ? `${finishSummary.prs.length} nuovi record battuti`
+                : 'Allenamento salvato'}
+            </Text>
+            <Text style={styles.summaryStats}>
+              {finishSummary ? formatDuration(finishSummary.durationSec) : ''} ·{' '}
+              {finishSummary?.setsDone ?? 0} serie ·{' '}
+              {finishSummary?.totalVolumeKg.toLocaleString('it-IT') ?? 0} kg
+            </Text>
+
+            {finishSummary && finishSummary.prs.length > 0 ? (
+              <View style={styles.prListBox}>
+                {finishSummary.prs.slice(0, 5).map((pr, idx) => (
+                  <View key={`${pr.exerciseId}_${pr.type}_${idx}`} style={styles.prSummaryRow}>
+                    <Text style={styles.prSummaryName} numberOfLines={1}>
+                      {pr.exerciseName}
+                    </Text>
+                    <Text style={styles.prSummaryDelta}>
+                      {pr.label} {pr.deltaLabel}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+
+            <TactileButton
+              label="Torna alla Home"
+              onPress={() => {
+                setFinishSummary(null);
+                nav.goBack();
+              }}
+            />
+          </SurfaceCard>
+        </View>
       </Modal>
     </SafeAreaView>
   );
@@ -499,14 +620,13 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
     backgroundColor: colors.surface1,
     gap: spacing.md,
   },
   sessionName: {
     ...typography.section,
-    maxWidth: 200,
   },
   liveStats: {
     fontSize: 13,
@@ -547,6 +667,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.accent,
     fontVariant: ['tabular-nums'],
+  },
+  restLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
   },
   restControls: {
     flexDirection: 'row',
@@ -589,6 +714,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
+    gap: spacing.sm,
   },
   exTitleWrap: {
     flex: 1,
@@ -606,14 +732,11 @@ const styles = StyleSheet.create({
   swapBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 6,
-    paddingHorizontal: spacing.md,
-    minHeight: 36,
+    gap: 5,
+    paddingHorizontal: 10,
+    minHeight: 34,
     borderRadius: radii.pill,
     backgroundColor: colors.secondaryMuted,
-    borderWidth: 1,
-    borderColor: colors.secondaryBorder,
   },
   swapText: {
     fontSize: 12,
@@ -627,19 +750,24 @@ const styles = StyleSheet.create({
     paddingHorizontal: 2,
   },
   colLabel: {
-    ...typography.monoLabel,
     fontSize: 10,
+    fontWeight: '600',
     color: colors.textMuted,
+    letterSpacing: 0.4,
   },
   setRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingVertical: 4,
+    paddingVertical: 3,
+    paddingHorizontal: 2,
     borderRadius: radii.inner,
   },
   setRowDone: {
-    backgroundColor: 'rgba(163, 230, 53, 0.06)',
+    backgroundColor: 'rgba(163, 230, 53, 0.05)',
+  },
+  setRowPR: {
+    backgroundColor: 'rgba(245, 158, 11, 0.09)',
   },
   setNumBox: {
     width: 28,
@@ -667,7 +795,7 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   rpeBtn: {
-    width: 46,
+    width: 44,
     height: 44,
     borderRadius: radii.sm,
     backgroundColor: colors.surface2,
@@ -683,7 +811,7 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   failBtn: {
-    width: 44,
+    width: 42,
     height: 44,
     borderRadius: radii.sm,
     backgroundColor: colors.surface2,
@@ -694,10 +822,10 @@ const styles = StyleSheet.create({
   },
   failBtnActive: {
     backgroundColor: colors.warningMuted,
-    borderColor: 'rgba(245, 158, 11, 0.5)',
+    borderColor: 'rgba(245, 158, 11, 0.45)',
   },
   checkBtn: {
-    width: 48,
+    width: 46,
     height: 44,
     borderRadius: radii.sm,
     backgroundColor: colors.surface2,
@@ -743,7 +871,7 @@ const styles = StyleSheet.create({
   closeBtn: {
     width: 44,
     height: 44,
-    borderRadius: radii.control,
+    borderRadius: radii.pill,
     backgroundColor: colors.surface2,
     alignItems: 'center',
     justifyContent: 'center',
@@ -769,19 +897,74 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.xxl,
   },
   pickerItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
     backgroundColor: colors.surface1,
     borderRadius: radii.inner,
     borderWidth: 1,
     borderColor: colors.border,
-    padding: spacing.md,
-    gap: 2,
+    padding: spacing.sm + 2,
   },
   pickerName: {
     ...typography.bodyMedium,
+    fontSize: 14,
   },
   pickerMeta: {
     fontSize: 12,
     color: colors.textSecondary,
-    textTransform: 'capitalize',
+  },
+  summaryOverlay: {
+    flex: 1,
+    backgroundColor: colors.overlay,
+    justifyContent: 'center',
+    padding: spacing.xl,
+  },
+  summaryCard: {
+    gap: spacing.md,
+    alignItems: 'stretch',
+  },
+  summaryIcon: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: colors.surface3,
+    alignSelf: 'center',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  summaryTitle: {
+    ...typography.title,
+    textAlign: 'center',
+  },
+  summaryStats: {
+    fontSize: 14,
+    color: colors.textSecondary,
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
+  },
+  prListBox: {
+    backgroundColor: colors.bg,
+    borderRadius: radii.inner,
+    padding: spacing.md,
+    gap: spacing.sm,
+  },
+  prSummaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  prSummaryName: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.textPrimary,
+    flex: 1,
+  },
+  prSummaryDelta: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.accent,
+    fontVariant: ['tabular-nums'],
   },
 });

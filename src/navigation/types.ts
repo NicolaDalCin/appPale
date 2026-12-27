@@ -44,4 +44,5 @@ export type RootStackParamList = {
   ProgressPhotoCapture: { initialPose?: 'front' | 'side' | 'back' } | undefined;
   PhotoCompare: { initialPhotoIds?: [string, string] } | undefined;
   PhotoDetail: { photoId: string; photo?: ProgressPhoto };
+  MuscleRecap: undefined;
 };

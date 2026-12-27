@@ -15,6 +15,7 @@ import type {
   WorkoutStats,
   WorkoutTemplate,
 } from '../../types/models';
+import type { ExerciseBaseline, HistoricalSetEntry } from '../analytics/progressionEngine';
 
 // TODO: Firebase - Sostituire le implementazioni SQLite in src/services/index.ts
 // con provider Firestore/Storage mantenendo intatte queste interfacce.
@@ -53,6 +54,9 @@ export interface WorkoutRepository {
   discardSession(sessionId: string): Promise<void>;
 
   getLastPerformanceForExercise(exerciseId: string): Promise<LastExercisePerformance | null>;
+  getExerciseHistorySets(exerciseId: string): Promise<HistoricalSetEntry[]>;
+  getAllCompletedSetsWithDate(): Promise<HistoricalSetEntry[]>;
+  getExerciseSummaryMap(): Promise<Record<string, ExerciseBaseline>>;
   getStats(): Promise<WorkoutStats>;
 }
 

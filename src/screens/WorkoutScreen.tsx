@@ -83,10 +83,7 @@ export function WorkoutScreen() {
     <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={styles.header}>
-          <View>
-            <MonoLabel color={colors.accent}>WORKOUT ENGINE</MonoLabel>
-            <Text style={styles.title}>Allenamento</Text>
-          </View>
+          <Text style={styles.title}>Allenamento</Text>
           <TactileButton
             label="Nuova scheda"
             compact
@@ -98,7 +95,7 @@ export function WorkoutScreen() {
 
         {activeSession ? (
           <SurfaceCard accented style={styles.activeBanner}>
-            <MonoLabel color={colors.accent}>SESSIONE IN CORSO</MonoLabel>
+            <Text style={styles.activeKicker}>Sessione in corso</Text>
             <Text style={styles.activeTitle}>{activeSession.name}</Text>
             <Text style={styles.activeMeta}>
               {activeSession.sets.filter((s) => s.completed).length} / {activeSession.sets.length} serie completate
@@ -118,7 +115,7 @@ export function WorkoutScreen() {
         )}
 
         <View style={styles.section}>
-          <SectionHeader code="SCHEDE SALVATE" title={`Le tue schede (${templates.length})`} />
+          <SectionHeader title={`Le tue schede (${templates.length})`} />
           {templates.length === 0 ? (
             <EmptyState
               icon={<Dumbbell size={22} color={colors.textSecondary} />}
@@ -185,7 +182,7 @@ export function WorkoutScreen() {
         </View>
 
         <View style={styles.section}>
-          <SectionHeader code="STORICO RECENTE" title="Sessioni completate" />
+          <SectionHeader title="Sessioni recenti" />
           {recentSessions.length === 0 ? (
             <EmptyState
               icon={<Clock size={22} color={colors.textSecondary} />}
@@ -236,6 +233,11 @@ const styles = StyleSheet.create({
   },
   activeBanner: {
     gap: spacing.sm,
+  },
+  activeKicker: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.accent,
   },
   activeTitle: {
     ...typography.title,

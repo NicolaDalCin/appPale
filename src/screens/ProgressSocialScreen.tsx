@@ -22,10 +22,12 @@ import {
   Calendar,
   Camera,
   Check,
+  ChevronRight,
   Columns2,
   Copy,
   ImagePlus,
   Lock,
+  PieChart,
   Plus,
   Shield,
   UserPlus,
@@ -287,10 +289,7 @@ export function ProgressSocialScreen() {
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.header}>
-        <View>
-          <MonoLabel color={colors.accent}>MONITORAGGIO & CERCHIA</MonoLabel>
-          <Text style={styles.title}>Progressi & Social</Text>
-        </View>
+        <Text style={styles.title}>Progressi</Text>
       </View>
 
       <View style={styles.segment}>
@@ -341,12 +340,23 @@ export function ProgressSocialScreen() {
             />
           ) : null}
 
+          {/* Accesso diretto al Recap Distretti */}
+          <Pressable onPress={() => nav.navigate('MuscleRecap')}>
+            <SurfaceCard style={styles.recapLinkCard}>
+              <View style={styles.recapLinkIcon}>
+                <PieChart size={19} color={colors.accent} />
+              </View>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={styles.privacyTitle}>Recap distretti muscolari</Text>
+                <Text style={styles.privacySub}>Grafico a torta serie e progressione 1RM</Text>
+              </View>
+              <ChevronRight size={18} color={colors.textMuted} />
+            </SurfaceCard>
+          </Pressable>
+
           {/* Galleria Foto Progresso (ordinata per captured_at) */}
           <View style={styles.section}>
-            <SectionHeader
-              code="ORDINE CRONOLOGICO REALE"
-              title={`Foto Progresso (${filteredPhotos.length})`}
-            />
+            <SectionHeader title={`Foto progresso (${filteredPhotos.length})`} />
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
               <ChipFilter label="Tutte" active={poseFilter === 'all'} onPress={() => setPoseFilter('all')} />
               {(['front', 'side', 'back'] as PhotoPose[]).map((pose) => (
@@ -400,7 +410,6 @@ export function ProgressSocialScreen() {
           {/* Grafico Peso Corporeo */}
           <SurfaceCard style={styles.card}>
             <SectionHeader
-              code="BIOMETRIA"
               title="Peso corporeo (kg)"
               actionLabel="+ Registra"
               onAction={() => setMetricModalOpen(true)}
@@ -429,7 +438,7 @@ export function ProgressSocialScreen() {
 
           {/* Grafico Volume Settimanale */}
           <SurfaceCard style={styles.card}>
-            <SectionHeader code="FORZA & VOLUME" title="Volume settimanale (kg)" />
+            <SectionHeader title="Volume settimanale (kg)" />
             <TrendLineChart
               points={volumeChartPoints}
               unit="kg"
@@ -518,7 +527,7 @@ export function ProgressSocialScreen() {
 
           {/* Elenco Amici */}
           <SurfaceCard style={styles.card}>
-            <SectionHeader code="CERCHIA PRIVATA" title={`Amici (${friends.length})`} />
+            <SectionHeader title={`Amici (${friends.length})`} />
             {friends.map((fr) => (
               <View key={fr.id} style={styles.friendRow}>
                 <View style={{ flex: 1, gap: 2 }}>
@@ -567,7 +576,7 @@ export function ProgressSocialScreen() {
 
           {/* Feed Amici Autorizzati */}
           <View style={styles.section}>
-            <SectionHeader code="ATTIVITÀ AUTORIZZATE" title="Feed Amici" />
+            <SectionHeader title="Feed amici" />
             {feed.length === 0 ? (
               <EmptyState
                 icon={<Users size={20} color={colors.textSecondary} />}
@@ -1240,5 +1249,18 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: spacing.sm,
     alignItems: 'center',
+  },
+  recapLinkCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+  },
+  recapLinkIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: radii.inner,
+    backgroundColor: colors.accentMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

@@ -21,6 +21,8 @@ import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { TactileButton } from '../components/ui/TactileButton';
 import { MonoLabel } from '../components/ui/MonoLabel';
 import { NumericStepper } from '../components/ui/NumericStepper';
+import { ExerciseThumbnail } from '../components/exercises/ExerciseThumbnail';
+import { getEquipmentLabelIt, getMuscleLabelIt } from '../utils/muscles';
 import type { RootStackParamList } from '../navigation/types';
 
 type RouteT = RouteProp<RootStackParamList, 'TemplateEditor'>;
@@ -228,10 +230,13 @@ export function TemplateEditorScreen() {
           <ScrollView contentContainerStyle={styles.pickerList}>
             {results.map((ex) => (
               <Pressable key={ex.id} onPress={() => addExercise(ex)} style={styles.pickerItem}>
-                <Text style={styles.pickerName}>{ex.name}</Text>
-                <Text style={styles.pickerMeta}>
-                  {ex.primaryMuscles.join(', ')} · {ex.equipment ?? 'body only'} · {ex.level}
-                </Text>
+                <ExerciseThumbnail exercise={ex} size={50} borderRadius={10} />
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={styles.pickerName} numberOfLines={2}>{ex.name}</Text>
+                  <Text style={styles.pickerMeta}>
+                    {getMuscleLabelIt(ex.primaryMuscles[0])} · {getEquipmentLabelIt(ex.equipment)}
+                  </Text>
+                </View>
               </Pressable>
             ))}
           </ScrollView>
@@ -354,12 +359,14 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.xxl,
   },
   pickerItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
     backgroundColor: colors.surface1,
     borderRadius: radii.inner,
     borderWidth: 1,
     borderColor: colors.border,
-    padding: spacing.md,
-    gap: 2,
+    padding: spacing.sm + 2,
   },
   pickerName: {
     ...typography.bodyMedium,

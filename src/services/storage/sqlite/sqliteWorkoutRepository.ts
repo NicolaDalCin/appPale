@@ -10,6 +10,12 @@ import type {
 } from '../../../types/models';
 import { createId } from '../../../utils/id';
 import { toLocalDateString } from '../../../utils/exifDate';
+import {
+  estimateE1RM,
+  updateBaselineWithSet,
+  type ExerciseBaseline,
+  type HistoricalSetEntry,
+} from '../../analytics/progressionEngine';
 import type { WorkoutRepository } from '../types';
 
 interface TemplateRow {
@@ -400,6 +406,101 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
       isFailure: row.is_failure === 1,
       sessionDate: row.finished_at,
     };
+  }
+
+  async getExerciseHistorySets(exerciseId: string): Promise<HistoricalSetEntry[]> {
+    const rows = await this.db.getAllAsync<{
+      id: string;
+      session_id: string;
+      session_name: string;
+      session_date: string;
+      exercise_id: string;
+      exercise_name: string;
+      set_number: number;
+      weight_kg: number;
+      reps: number;
+      rpe: number | null;
+      is_failure: number;
+    }>(
+      `SELECT ws.id, ws.session_id, sess.name as session_name, sess.finished_at as session_date,
+              ws.exercise_id, ws.exercise_name, ws.set_number, ws.weight_kg, ws.reps, ws.rpe, ws.is_failure
+       FROM workout_sets ws
+       JOIN workout_sessions sess ON sess.id = ws.session_id
+       WHERE ws.exercise_id = ? AND ws.completed = 1 AND sess.finished_at IS NOT NULL
+       ORDER BY sess.finished_at ASC, ws.set_number ASC`,
+      [exerciseId]
+    );
+    return rows.map((r) => ({
+      setId: r.id,
+      sessionId: r.session_id,
+      sessionName: r.session_name,
+      sessionDate: r.session_date,
+      exerciseId: r.exercise_id,
+      exerciseName: r.exercise_name,
+      setNumber: r.set_number,
+      weightKg: r.weight_kg,
+      reps: r.reps,
+      rpe: r.rpe,
+      isFailure: r.is_failure === 1,
+    }));
+  }
+
+  async getAllCompletedSetsWithDate(): Promise<HistoricalSetEntry[]> {
+    const rows = await this.db.getAllAsync<{
+      id: string;
+      session_id: string;
+      session_name: string;
+      session_date: string;
+      exercise_id: string;
+      exercise_name: string;
+      set_number: number;
+      weight_kg: number;
+      reps: number;
+      rpe: number | null;
+      is_failure: number;
+    }>(
+      `SELECT ws.id, ws.session_id, sess.name as session_name, sess.finished_at as session_date,
+              ws.exercise_id, ws.exercise_name, ws.set_number, ws.weight_kg, ws.reps, ws.rpe, ws.is_failure
+       FROM workout_sets ws
+       JOIN workout_sessions sess ON sess.id = ws.session_id
+       WHERE ws.completed = 1 AND sess.finished_at IS NOT NULL
+       ORDER BY sess.finished_at ASC, ws.set_number ASC`
+    );
+    return rows.map((r) => ({
+      setId: r.id,
+      sessionId: r.session_id,
+      sessionName: r.session_name,
+      sessionDate: r.session_date,
+      exerciseId: r.exercise_id,
+      exerciseName: r.exercise_name,
+      setNumber: r.set_number,
+      weightKg: r.weight_kg,
+      reps: r.reps,
+      rpe: r.rpe,
+      isFailure: r.is_failure === 1,
+    }));
+  }
+
+  async getExerciseSummaryMap(): Promise<Record<string, ExerciseBaseline>> {
+    const rows = await this.db.getAllAsync<{
+      exercise_id: string;
+      weight_kg: number;
+      reps: number;
+    }>(
+      `SELECT ws.exercise_id, ws.weight_kg, ws.reps
+       FROM workout_sets ws
+       JOIN workout_sessions sess ON sess.id = ws.session_id
+       WHERE ws.completed = 1 AND sess.finished_at IS NOT NULL AND ws.weight_kg > 0 AND ws.reps > 0`
+    );
+    const map: Record<string, ExerciseBaseline> = {};
+    for (const r of rows) {
+      map[r.exercise_id] = updateBaselineWithSet(map[r.exercise_id], {
+        exerciseId: r.exercise_id,
+        weightKg: r.weight_kg,
+        reps: r.reps,
+      });
+    }
+    return map;
   }
 
   async getStats(): Promise<WorkoutStats> {

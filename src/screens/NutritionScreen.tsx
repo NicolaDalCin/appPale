@@ -143,10 +143,7 @@ export function NutritionScreen() {
     <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={styles.header}>
-          <View>
-            <MonoLabel color={colors.accent}>DIARIO ALIMENTARE</MonoLabel>
-            <Text style={styles.title}>Nutrizione</Text>
-          </View>
+          <Text style={styles.title}>Nutrizione</Text>
           <TactileButton
             label="Scansiona"
             compact
