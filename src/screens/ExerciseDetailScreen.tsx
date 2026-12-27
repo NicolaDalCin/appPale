@@ -319,21 +319,18 @@ export function ExerciseDetailScreen() {
           <View style={styles.sectionGap}>
             <SurfaceCard style={styles.card}>
               <Text style={styles.sectionTitle}>Muscoli coinvolti</Text>
-              <Text style={styles.subNote}>
-                Nel recap distretti i primari valgono 1.0 serie e i secondari 0.3 serie. La progressione 1RM conta solo sul primario.
-              </Text>
               <View style={styles.tagWrap}>
                 {exercise.primaryMuscles.map((m) => (
                   <View key={m} style={[styles.tag, styles.tagPrimary]}>
                     <Text style={[styles.tagText, { color: colors.accent }]}>
-                      {getMuscleLabelIt(m)} · 1.0x
+                      {getMuscleLabelIt(m)}
                     </Text>
                   </View>
                 ))}
                 {exercise.secondaryMuscles.map((m) => (
                   <View key={m} style={styles.tag}>
                     <Text style={styles.tagText}>
-                      {getMuscleLabelIt(m)} · 0.3x
+                      {getMuscleLabelIt(m)}
                     </Text>
                   </View>
                 ))}

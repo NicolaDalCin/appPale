@@ -19,11 +19,10 @@ import {
   Check,
   Flame,
   Plus,
-  Search,
+  RefreshCw,
   Timer,
   Trash2,
   Trophy,
-  X,
 } from 'lucide-react-native';
 import { getServices } from '../services';
 import {
@@ -40,11 +39,11 @@ import type {
 } from '../types/models';
 import { createId } from '../utils/id';
 import { formatDuration } from '../utils/exifDate';
-import { getEquipmentLabelIt, getMuscleLabelIt } from '../utils/muscles';
 import { colors, radii, spacing, typography } from '../theme/tokens';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { TactileButton } from '../components/ui/TactileButton';
 import { ExerciseThumbnail } from '../components/exercises/ExerciseThumbnail';
+import { ExercisePickerModal } from '../components/exercises/ExercisePickerModal';
 import { PRRewardToast } from '../components/workout/PRRewardToast';
 import type { RootStackParamList } from '../navigation/types';
 
@@ -78,10 +77,11 @@ export function ActiveWorkoutScreen() {
     prs: PRReward[];
   } | null>(null);
 
-  // Exercise picker modal
+  // Unified Exercise picker modal (add or replace same muscle group)
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [pickerQuery, setPickerQuery] = useState('');
-  const [pickerResults, setPickerResults] = useState<Exercise[]>([]);
+  const [pickerMode, setPickerMode] = useState<'add' | 'replace'>('add');
+  const [replaceTargetId, setReplaceTargetId] = useState<string | null>(null);
+  const [exerciseMap, setExerciseMap] = useState<Map<string, Exercise>>(new Map());
 
   const loadSession = useCallback(async () => {
     const svc = getServices();
@@ -97,7 +97,13 @@ export function ActiveWorkoutScreen() {
     }
     setSession(s);
 
-    const [summaryMap] = await Promise.all([svc.workouts.getExerciseSummaryMap()]);
+    const [summaryMap, catalog] = await Promise.all([
+      svc.workouts.getExerciseSummaryMap(),
+      svc.exercises.search({ limit: 1200 }),
+    ]);
+    const exMap = new Map<string, Exercise>();
+    for (const ex of catalog) exMap.set(ex.id, ex);
+    setExerciseMap(exMap);
     setBaselineMap(summaryMap);
 
     const uniqueIds = Array.from(new Set(s.sets.map((x) => x.exerciseId)));
@@ -140,13 +146,46 @@ export function ActiveWorkoutScreen() {
     return () => clearInterval(id);
   }, [restRunning]);
 
-  useEffect(() => {
-    if (!pickerOpen) return;
-    getServices()
-      .exercises.search({ query: pickerQuery, limit: 45 })
-      .then(setPickerResults)
-      .catch(() => {});
-  }, [pickerOpen, pickerQuery]);
+  const handlePickerSelect = async (ex: Exercise) => {
+    if (!session) return;
+    const svc = getServices();
+    if (pickerMode === 'replace' && replaceTargetId) {
+      const prevPerf = await svc.workouts.getLastPerformanceForExercise(ex.id);
+      const updatedSets = await svc.workouts.replaceExerciseInSession(
+        session.id,
+        replaceTargetId,
+        ex.id,
+        ex.name,
+        prevPerf?.weightKg ?? 0
+      );
+      setPrevPerfMap((m) => ({ ...m, [ex.id]: prevPerf }));
+      setSession((prev) => (prev ? { ...prev, sets: updatedSets } : prev));
+    } else {
+      const prevPerf = await svc.workouts.getLastPerformanceForExercise(ex.id);
+      const created: WorkoutSet[] = [];
+      for (let i = 1; i <= 3; i++) {
+        const s: WorkoutSet = {
+          id: createId('set'),
+          sessionId: session.id,
+          exerciseId: ex.id,
+          exerciseName: ex.name,
+          setNumber: i,
+          weightKg: prevPerf?.weightKg ?? 0,
+          reps: prevPerf?.reps ?? 10,
+          rpe: null,
+          isFailure: false,
+          completed: false,
+          restSeconds: 90,
+          completedAt: null,
+        };
+        created.push(await svc.workouts.upsertSet(s));
+      }
+      setPrevPerfMap((m) => ({ ...m, [ex.id]: prevPerf }));
+      setSession((prev) => (prev ? { ...prev, sets: [...prev.sets, ...created] } : prev));
+    }
+    setPickerOpen(false);
+    setReplaceTargetId(null);
+  };
 
   const groups = useMemo<ExerciseGroup[]>(() => {
     if (!session) return [];
@@ -230,33 +269,7 @@ export function ActiveWorkoutScreen() {
     );
   };
 
-  const addExercise = async (ex: Exercise) => {
-    if (!session) return;
-    const svc = getServices();
-    const prevPerf = await svc.workouts.getLastPerformanceForExercise(ex.id);
-    const created: WorkoutSet[] = [];
-    for (let i = 1; i <= 3; i++) {
-      const s: WorkoutSet = {
-        id: createId('set'),
-        sessionId: session.id,
-        exerciseId: ex.id,
-        exerciseName: ex.name,
-        setNumber: i,
-        weightKg: prevPerf?.weightKg ?? 0,
-        reps: prevPerf?.reps ?? 10,
-        rpe: null,
-        isFailure: false,
-        completed: false,
-        restSeconds: 90,
-        completedAt: null,
-      };
-      created.push(await svc.workouts.upsertSet(s));
-    }
-    setPrevPerfMap((m) => ({ ...m, [ex.id]: prevPerf }));
-    setSession((prev) => (prev ? { ...prev, sets: [...prev.sets, ...created] } : prev));
-    setPickerOpen(false);
-    setPickerQuery('');
-  };
+  const addExercise = handlePickerSelect;
 
   const handleFinish = async () => {
     if (!session) return;
@@ -390,32 +403,51 @@ export function ActiveWorkoutScreen() {
                   onPress={() => nav.navigate('ExerciseDetail', { exerciseId: group.exerciseId })}
                   style={styles.exTitleWrap}
                 >
-                  <Text style={styles.exName}>{group.exerciseName}</Text>
-                  <Text style={styles.prevHint}>
-                    {prevPerf
-                      ? `Ultima volta: ${prevPerf.weightKg} kg × ${prevPerf.reps}${prevPerf.rpe ? ` · RPE ${prevPerf.rpe}` : ''}`
-                      : 'Prima sessione per questo esercizio'}
-                  </Text>
+                  <ExerciseThumbnail
+                    exercise={exerciseMap.get(group.exerciseId)}
+                    size={42}
+                    shape="circle"
+                  />
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={styles.exName} numberOfLines={2}>{group.exerciseName}</Text>
+                    {prevPerf ? (
+                      <Text style={styles.prevHint}>
+                        Prec: {prevPerf.weightKg} kg × {prevPerf.reps}
+                      </Text>
+                    ) : null}
+                  </View>
                 </Pressable>
-                <Pressable
-                  onPress={() =>
-                    nav.navigate('LoadConverter', {
-                      sourceExerciseName: group.exerciseName,
-                      sourceWeightKg: refWeight,
-                      activeSwap: {
-                        sessionId: session.id,
-                        oldExerciseId: group.exerciseId,
-                        oldExerciseName: group.exerciseName,
-                        currentWeightKg: refWeight,
-                      },
-                    })
-                  }
-                  style={styles.swapBtn}
-                  accessibilityLabel="Sostituisci con equivalente"
-                >
-                  <ArrowLeftRight size={14} color={colors.secondary} />
-                  <Text style={styles.swapText}>Sostituisci</Text>
-                </Pressable>
+                <View style={styles.exActionBtns}>
+                  <Pressable
+                    onPress={() => {
+                      setReplaceTargetId(group.exerciseId);
+                      setPickerMode('replace');
+                      setPickerOpen(true);
+                    }}
+                    style={styles.smallSwapIcon}
+                    accessibilityLabel="Sostituisci esercizio"
+                  >
+                    <RefreshCw size={14} color={colors.textSecondary} />
+                  </Pressable>
+                  <Pressable
+                    onPress={() =>
+                      nav.navigate('LoadConverter', {
+                        sourceExerciseName: group.exerciseName,
+                        sourceWeightKg: refWeight,
+                        activeSwap: {
+                          sessionId: session.id,
+                          oldExerciseId: group.exerciseId,
+                          oldExerciseName: group.exerciseName,
+                          currentWeightKg: refWeight,
+                        },
+                      })
+                    }
+                    style={styles.swapBtn}
+                    accessibilityLabel="Carico equivalente"
+                  >
+                    <ArrowLeftRight size={14} color={colors.secondary} />
+                  </Pressable>
+                </View>
               </View>
 
               <View style={styles.colHeader}>
@@ -513,46 +545,29 @@ export function ActiveWorkoutScreen() {
           label="Aggiungi esercizio"
           variant="surface"
           icon={<Plus size={18} color={colors.textPrimary} />}
-          onPress={() => setPickerOpen(true)}
+          onPress={() => {
+            setReplaceTargetId(null);
+            setPickerMode('add');
+            setPickerOpen(true);
+          }}
         />
       </ScrollView>
 
-      {/* Modal Selezione Esercizio con Foto */}
-      <Modal visible={pickerOpen} animationType="slide" onRequestClose={() => setPickerOpen(false)}>
-        <SafeAreaView style={styles.modalSafe}>
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>Aggiungi esercizio</Text>
-            <Pressable onPress={() => setPickerOpen(false)} style={styles.closeBtn}>
-              <X size={20} color={colors.textPrimary} />
-            </Pressable>
-          </View>
-          <View style={styles.searchBox}>
-            <Search size={18} color={colors.textMuted} />
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Cerca panca, row, squat..."
-              placeholderTextColor={colors.textMuted}
-              value={pickerQuery}
-              onChangeText={setPickerQuery}
-            />
-          </View>
-          <ScrollView contentContainerStyle={styles.pickerList}>
-            {pickerResults.map((ex) => (
-              <Pressable key={ex.id} onPress={() => addExercise(ex)} style={styles.pickerItem}>
-                <ExerciseThumbnail exercise={ex} size={50} borderRadius={10} />
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={styles.pickerName} numberOfLines={2}>
-                    {ex.name}
-                  </Text>
-                  <Text style={styles.pickerMeta}>
-                    {getMuscleLabelIt(ex.primaryMuscles[0])} · {getEquipmentLabelIt(ex.equipment)}
-                  </Text>
-                </View>
-              </Pressable>
-            ))}
-          </ScrollView>
-        </SafeAreaView>
-      </Modal>
+      <ExercisePickerModal
+        visible={pickerOpen}
+        mode={pickerMode}
+        referenceExercise={replaceTargetId ? exerciseMap.get(replaceTargetId) ?? null : null}
+        excludeExerciseId={replaceTargetId}
+        onClose={() => {
+          setPickerOpen(false);
+          setReplaceTargetId(null);
+        }}
+        onSelect={addExercise}
+        onInspectExercise={(ex) => {
+          setPickerOpen(false);
+          nav.navigate('ExerciseDetail', { exerciseId: ex.id, exercise: ex });
+        }}
+      />
 
       {/* Modal Riepilogo Fine Allenamento & PR Celebrativi */}
       <Modal visible={finishSummary != null} transparent animationType="fade">
@@ -718,11 +733,26 @@ const styles = StyleSheet.create({
   },
   exTitleWrap: {
     flex: 1,
-    gap: 2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm + 2,
+  },
+  exActionBtns: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  smallSwapIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: colors.surface2,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   exName: {
     ...typography.section,
-    fontSize: 16,
+    fontSize: 15,
   },
   prevHint: {
     fontSize: 12,
@@ -730,18 +760,12 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   swapBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
-    minHeight: 34,
-    borderRadius: radii.pill,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     backgroundColor: colors.secondaryMuted,
-  },
-  swapText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.secondary,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   colHeader: {
     flexDirection: 'row',

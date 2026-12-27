@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -9,73 +10,139 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useRoute } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
-import { ArrowLeftRight, CheckCircle2 } from 'lucide-react-native';
+import { ArrowLeftRight, CheckCircle2, ChevronDown } from 'lucide-react-native';
 import { getServices } from '../services';
 import { compareAndConvertLoad } from '../services/biomechanics/biomechanicsEngine';
-import type { BiomechanicsProfile } from '../types/models';
+import type { BiomechanicsProfile, Exercise } from '../types/models';
+import { getPrimaryMuscleGroup } from '../utils/muscles';
+import {
+  areProfilesComparable,
+  buildDefaultProfileForExercise,
+  classifyMovementPattern,
+  getMovementPatternLabelIt,
+  getProfileMovementPattern,
+} from '../utils/movementPattern';
 import { colors, radii, spacing, typography } from '../theme/tokens';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { TactileButton } from '../components/ui/TactileButton';
 import { ChipFilter } from '../components/ui/ChipFilter';
-import { MonoLabel } from '../components/ui/MonoLabel';
 import { ForceCurveChart } from '../components/charts/ForceCurveChart';
+import { ExerciseThumbnail } from '../components/exercises/ExerciseThumbnail';
+import { ExercisePickerModal } from '../components/exercises/ExercisePickerModal';
 import type { RootStackParamList } from '../navigation/types';
 
 type RouteT = RouteProp<RootStackParamList, 'LoadConverter'>;
+type NavT = NativeStackNavigationProp<RootStackParamList>;
 
 export function LoadConverterScreen() {
   const route = useRoute<RouteT>();
-  const nav = useNavigation();
+  const nav = useNavigation<NavT>();
 
-  const [profiles, setProfiles] = useState<BiomechanicsProfile[]>([]);
-  const [sourceId, setSourceId] = useState<string>('');
-  const [targetId, setTargetId] = useState<string>('');
+  const [savedProfiles, setSavedProfiles] = useState<BiomechanicsProfile[]>([]);
+  const [exerciseMap, setExerciseMap] = useState<Map<string, Exercise>>(new Map());
+  const [sourceProfile, setSourceProfile] = useState<BiomechanicsProfile | null>(null);
+  const [targetProfile, setTargetProfile] = useState<BiomechanicsProfile | null>(null);
   const [loadText, setLoadText] = useState(
     String(route.params?.sourceWeightKg ?? route.params?.activeSwap?.currentWeightKg ?? 60)
   );
   const [mode, setMode] = useState<'work' | 'peak'>('work');
 
-  useEffect(() => {
-    getServices()
-      .biomechanics.listProfiles()
-      .then((list) => {
-        setProfiles(list);
-        if (list.length === 0) return;
+  const [pickerTarget, setPickerTarget] = useState<'source' | 'target' | null>(null);
 
-        let initialSource = list[0];
+  useEffect(() => {
+    const svc = getServices();
+    Promise.all([svc.biomechanics.listProfiles(), svc.exercises.search({ limit: 1200 })])
+      .then(([profiles, catalog]) => {
+        const exMap = new Map<string, Exercise>();
+        for (const ex of catalog) exMap.set(ex.id, ex);
+        setSavedProfiles(profiles);
+        setExerciseMap(exMap);
+
+        let initialSource: BiomechanicsProfile | null = null;
         if (route.params?.sourceProfileId) {
-          initialSource = list.find((p) => p.id === route.params?.sourceProfileId) ?? list[0];
-        } else if (route.params?.sourceExerciseName) {
+          initialSource =
+            profiles.find((p) => p.id === route.params?.sourceProfileId) ?? null;
+        }
+        if (!initialSource && route.params?.activeSwap?.oldExerciseId) {
+          const oldEx = exMap.get(route.params.activeSwap.oldExerciseId);
+          initialSource =
+            profiles.find((p) => p.exerciseId === route.params?.activeSwap?.oldExerciseId) ??
+            (oldEx ? buildDefaultProfileForExercise(oldEx) : null);
+        }
+        if (!initialSource && route.params?.sourceExerciseName) {
           const hint = route.params.sourceExerciseName.toLowerCase();
           initialSource =
-            list.find(
-              (p) =>
-                hint.includes(p.exerciseName.toLowerCase().split(' ')[0]) ||
-                p.name.toLowerCase().includes(hint.split(' ')[0])
-            ) ?? list[0];
+            profiles.find((p) => p.name.toLowerCase().includes(hint.split(' ')[0])) ?? null;
         }
-        setSourceId(initialSource.id);
-        const other = list.find((p) => p.id !== initialSource.id) ?? list[0];
-        setTargetId(other.id);
+        if (!initialSource && profiles.length > 0) {
+          initialSource = profiles[0];
+        }
+
+        setSourceProfile(initialSource);
+        if (initialSource) {
+          const compatible = profiles.find(
+            (p) => p.id !== initialSource!.id && areProfilesComparable(initialSource!, p, exMap)
+          );
+          setTargetProfile(compatible ?? null);
+        }
       })
       .catch(() => {});
-  }, [route.params?.sourceProfileId, route.params?.sourceExerciseName]);
+  }, [
+    route.params?.sourceProfileId,
+    route.params?.sourceExerciseName,
+    route.params?.activeSwap?.oldExerciseId,
+  ]);
 
-  const sourceProfile = useMemo(
-    () => profiles.find((p) => p.id === sourceId) ?? null,
-    [profiles, sourceId]
-  );
-  const targetProfile = useMemo(
-    () => profiles.find((p) => p.id === targetId) ?? null,
-    [profiles, targetId]
-  );
+  const sourceExercise = sourceProfile?.exerciseId
+    ? exerciseMap.get(sourceProfile.exerciseId) ?? null
+    : null;
+  const targetExercise = targetProfile?.exerciseId
+    ? exerciseMap.get(targetProfile.exerciseId) ?? null
+    : null;
+
+  const sourcePattern = useMemo(() => {
+    if (!sourceProfile) return null;
+    return getProfileMovementPattern(sourceProfile, sourceExercise);
+  }, [sourceProfile, sourceExercise]);
+
+  const sourcePrimaryGroup = useMemo(() => {
+    if (sourceExercise) return getPrimaryMuscleGroup(sourceExercise);
+    return null;
+  }, [sourceExercise]);
+
+  const compatibleSavedTargets = useMemo(() => {
+    if (!sourceProfile) return [];
+    return savedProfiles.filter(
+      (p) => p.id !== sourceProfile.id && areProfilesComparable(sourceProfile, p, exerciseMap)
+    );
+  }, [sourceProfile, savedProfiles, exerciseMap]);
+
   const sourceLoadKg = Math.max(0.5, parseFloat(loadText.replace(',', '.')) || 0);
 
   const conversion = useMemo(() => {
     if (!sourceProfile || !targetProfile) return null;
     return compareAndConvertLoad(sourceProfile, sourceLoadKg, targetProfile);
   }, [sourceProfile, targetProfile, sourceLoadKg]);
+
+  const handlePickExercise = (ex: Exercise) => {
+    const existing = savedProfiles.find((p) => p.exerciseId === ex.id);
+    const chosenProfile = existing ?? buildDefaultProfileForExercise(ex);
+    if (pickerTarget === 'source') {
+      setSourceProfile(chosenProfile);
+      // Mantieni il target solo se compatibile con il nuovo pattern motorio
+      if (targetProfile && !areProfilesComparable(chosenProfile, targetProfile, exerciseMap)) {
+        const nextComp = savedProfiles.find(
+          (p) => p.id !== chosenProfile.id && areProfilesComparable(chosenProfile, p, exerciseMap)
+        );
+        setTargetProfile(nextComp ?? null);
+      }
+    } else if (pickerTarget === 'target') {
+      setTargetProfile(chosenProfile);
+    }
+    setPickerTarget(null);
+  };
 
   const handleApplySwap = async () => {
     const swap = route.params?.activeSwap;
@@ -92,7 +159,7 @@ export function LoadConverterScreen() {
     );
     Alert.alert(
       'Esercizio sostituito',
-      `Inserito ${targetProfile.name} con carico iniziale ${chosenWeight.toFixed(1)} kg.`
+      `${targetProfile.name} · ${chosenWeight.toFixed(1)} kg`
     );
     nav.goBack();
   };
@@ -100,30 +167,29 @@ export function LoadConverterScreen() {
   return (
     <SafeAreaView style={styles.safe} edges={['bottom']}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        {route.params?.activeSwap ? (
-          <View style={styles.swapBanner}>
-            <MonoLabel color={colors.secondary}>SOSTITUZIONE RAPIDA IN SESSIONE</MonoLabel>
-            <Text style={styles.swapBannerText}>
-              Sostituisci <Text style={{ fontWeight: '700' }}>{route.params.activeSwap.oldExerciseName}</Text> con un macchinario libero equivalente.
-            </Text>
-          </View>
-        ) : null}
-
+        {/* Sorgente */}
         <SurfaceCard style={styles.card}>
-          <MonoLabel color={colors.accent}>1 · ESERCIZIO OCCUPATO / SORGENTE</MonoLabel>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-            {profiles.map((p) => (
-              <ChipFilter
-                key={p.id}
-                label={p.name}
-                active={sourceId === p.id}
-                onPress={() => setSourceId(p.id)}
-              />
-            ))}
-          </ScrollView>
+          <View style={styles.rowBetween}>
+            <Text style={styles.stepTitle}>Esercizio di partenza</Text>
+            {sourcePattern && sourcePattern !== 'other' ? (
+              <View style={styles.patternBadge}>
+                <Text style={styles.patternBadgeText}>
+                  {getMovementPatternLabelIt(sourcePattern)}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+
+          <Pressable onPress={() => setPickerTarget('source')} style={styles.selectorRow}>
+            <ExerciseThumbnail exercise={sourceExercise} size={44} shape="circle" />
+            <Text style={styles.selectorName} numberOfLines={1}>
+              {sourceProfile?.name ?? 'Seleziona esercizio'}
+            </Text>
+            <ChevronDown size={18} color={colors.textSecondary} />
+          </Pressable>
 
           <View style={styles.weightRow}>
-            <Text style={styles.weightLabel}>Carico abituale (kg)</Text>
+            <Text style={styles.weightLabel}>Carico (kg)</Text>
             <TextInput
               style={styles.weightInput}
               keyboardType="decimal-pad"
@@ -139,62 +205,60 @@ export function LoadConverterScreen() {
           </View>
         </View>
 
+        {/* Sostituto compatibile */}
         <SurfaceCard style={styles.card}>
-          <MonoLabel color={colors.secondary}>2 · SOSTITUTO EQUIVALENTE</MonoLabel>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-            {profiles.map((p) => (
-              <ChipFilter
-                key={p.id}
-                label={p.name}
-                active={targetId === p.id}
-                onPress={() => setTargetId(p.id)}
-                tone="secondary"
-              />
-            ))}
-          </ScrollView>
+          <Text style={styles.stepTitle}>Sostituto compatibile</Text>
+          <Pressable onPress={() => setPickerTarget('target')} style={styles.selectorRow}>
+            <ExerciseThumbnail exercise={targetExercise} size={44} shape="circle" />
+            <Text style={styles.selectorName} numberOfLines={1}>
+              {targetProfile?.name ?? 'Scegli esercizio simile'}
+            </Text>
+            <ChevronDown size={18} color={colors.textSecondary} />
+          </Pressable>
+
+          {compatibleSavedTargets.length > 0 ? (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+              {compatibleSavedTargets.map((p) => (
+                <ChipFilter
+                  key={p.id}
+                  label={p.name}
+                  active={targetProfile?.id === p.id}
+                  onPress={() => setTargetProfile(p)}
+                  tone="secondary"
+                />
+              ))}
+            </ScrollView>
+          ) : null}
         </SurfaceCard>
 
         {conversion ? (
           <>
             <SurfaceCard accented style={styles.card}>
-              <MonoLabel color={colors.accent}>CARICO EQUIVALENTE CONSIGLIATO</MonoLabel>
               <View style={styles.resultRow}>
                 <View style={styles.resBox}>
-                  <MonoLabel>PER LAVORO (W)</MonoLabel>
+                  <Text style={styles.resLbl}>Lavoro (W)</Text>
                   <Text style={[styles.resBig, { color: colors.accent }]}>
                     {conversion.equivalentLoadByWorkKg.toFixed(1)}
                     <Text style={styles.resUnit}> kg</Text>
                   </Text>
-                  <Text style={styles.resSub}>
-                    {conversion.targetMatchedWorkAnalysis.workPerRepJ.toFixed(0)} J / rep
-                  </Text>
                 </View>
                 <View style={styles.resBox}>
-                  <MonoLabel>PER PICCO (F_max)</MonoLabel>
+                  <Text style={styles.resLbl}>Picco (F_max)</Text>
                   <Text style={[styles.resBig, { color: colors.secondary }]}>
                     {conversion.equivalentLoadByPeakKg.toFixed(1)}
                     <Text style={styles.resUnit}> kg</Text>
                   </Text>
-                  <Text style={styles.resSub}>
-                    {conversion.targetMatchedPeakAnalysis.peakForceN.toFixed(0)} N picco
-                  </Text>
                 </View>
-              </View>
-
-              <View style={styles.practicalPill}>
-                <Text style={styles.practicalText}>
-                  Pratico (dischi palestra): <Text style={styles.boldAccent}>{conversion.recommendedRounded25Kg.toFixed(1)} kg</Text>
-                </Text>
               </View>
 
               <View style={styles.modeRow}>
                 <ChipFilter
-                  label="Sovrapponi per Lavoro (W)"
+                  label="Lavoro (W)"
                   active={mode === 'work'}
                   onPress={() => setMode('work')}
                 />
                 <ChipFilter
-                  label="Sovrapponi per Picco"
+                  label="Picco"
                   active={mode === 'peak'}
                   onPress={() => setMode('peak')}
                   tone="secondary"
@@ -215,16 +279,14 @@ export function LoadConverterScreen() {
                 ).toFixed(1)} kg)`}
                 unit="N"
               />
-
-              <Text style={styles.diffNote}>{conversion.profileDifferenceNote}</Text>
             </SurfaceCard>
 
             {route.params?.activeSwap ? (
               <TactileButton
-                label={`Applica ${conversion.targetProfile.name} (${(mode === 'work'
+                label={`Applica ${(mode === 'work'
                   ? conversion.equivalentLoadByWorkKg
                   : conversion.equivalentLoadByPeakKg
-                ).toFixed(1)} kg)`}
+                ).toFixed(1)} kg`}
                 icon={<CheckCircle2 size={18} color={colors.onAccent} />}
                 onPress={handleApplySwap}
               />
@@ -232,6 +294,22 @@ export function LoadConverterScreen() {
           </>
         ) : null}
       </ScrollView>
+
+      <ExercisePickerModal
+        visible={pickerTarget != null}
+        mode={pickerTarget === 'target' ? 'replace' : 'add'}
+        title={pickerTarget === 'target' ? 'Sostituisci esercizio' : 'Scegli esercizio'}
+        referenceExercise={pickerTarget === 'target' ? sourceExercise : null}
+        requiredPattern={pickerTarget === 'target' ? sourcePattern : null}
+        requiredPrimaryGroup={pickerTarget === 'target' ? sourcePrimaryGroup : null}
+        excludeExerciseId={pickerTarget === 'target' ? sourceProfile?.exerciseId : null}
+        onClose={() => setPickerTarget(null)}
+        onSelect={handlePickExercise}
+        onInspectExercise={(ex) => {
+          setPickerTarget(null);
+          nav.navigate('ExerciseDetail', { exerciseId: ex.id, exercise: ex });
+        }}
+      />
     </SafeAreaView>
   );
 }
@@ -246,20 +324,43 @@ const styles = StyleSheet.create({
     gap: spacing.md,
     paddingBottom: spacing.xxxl,
   },
-  swapBanner: {
-    backgroundColor: colors.secondaryMuted,
-    borderRadius: radii.inner,
-    borderWidth: 1,
-    borderColor: colors.secondaryBorder,
-    padding: spacing.md,
-    gap: 4,
-  },
-  swapBannerText: {
-    fontSize: 13,
-    color: colors.textPrimary,
-  },
   card: {
     gap: spacing.md,
+  },
+  rowBetween: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  stepTitle: {
+    ...typography.section,
+  },
+  patternBadge: {
+    backgroundColor: colors.secondaryMuted,
+    borderRadius: radii.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  patternBadgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.secondary,
+  },
+  selectorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    backgroundColor: colors.surface2,
+    borderRadius: radii.control,
+    padding: spacing.sm,
+    minHeight: 60,
+  },
+  selectorName: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.textPrimary,
   },
   chipRow: {
     gap: spacing.sm,
@@ -268,15 +369,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: spacing.md,
   },
   weightLabel: {
-    ...typography.bodyMedium,
+    fontSize: 14,
     color: colors.textSecondary,
+    fontWeight: '500',
   },
   weightInput: {
-    width: 110,
-    height: 48,
+    width: 108,
+    height: 46,
     backgroundColor: colors.surface2,
     borderRadius: radii.control,
     borderWidth: 1,
@@ -293,9 +394,9 @@ const styles = StyleSheet.create({
     zIndex: 2,
   },
   arrowCircle: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: colors.surface2,
     borderWidth: 1,
     borderColor: colors.borderStrong,
@@ -310,54 +411,25 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.bg,
     borderRadius: radii.inner,
-    borderWidth: 1,
-    borderColor: colors.border,
     padding: spacing.md,
-    gap: 4,
+    gap: 2,
+  },
+  resLbl: {
+    fontSize: 12,
+    color: colors.textMuted,
   },
   resBig: {
-    fontSize: 28,
+    fontSize: 26,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
   resUnit: {
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '500',
     color: colors.textSecondary,
   },
-  resSub: {
-    fontSize: 12,
-    color: colors.textMuted,
-    fontVariant: ['tabular-nums'],
-  },
-  practicalPill: {
-    backgroundColor: colors.surface2,
-    borderRadius: radii.inner,
-    padding: spacing.md,
-    alignItems: 'center',
-  },
-  practicalText: {
-    fontSize: 13,
-    color: colors.textSecondary,
-    fontVariant: ['tabular-nums'],
-  },
-  boldAccent: {
-    color: colors.accent,
-    fontWeight: '700',
-  },
   modeRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
     gap: spacing.sm,
-  },
-  diffNote: {
-    fontSize: 13,
-    color: colors.textSecondary,
-    lineHeight: 19,
-    backgroundColor: colors.bg,
-    borderRadius: radii.inner,
-    padding: spacing.md,
-    borderWidth: 1,
-    borderColor: colors.border,
   },
 });

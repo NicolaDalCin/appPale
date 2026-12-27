@@ -347,8 +347,7 @@ export function ProgressSocialScreen() {
                 <PieChart size={19} color={colors.accent} />
               </View>
               <View style={{ flex: 1, gap: 2 }}>
-                <Text style={styles.privacyTitle}>Recap distretti muscolari</Text>
-                <Text style={styles.privacySub}>Grafico a torta serie e progressione 1RM</Text>
+                <Text style={styles.privacyTitle}>Distribuzione muscoli</Text>
               </View>
               <ChevronRight size={18} color={colors.textMuted} />
             </SurfaceCard>

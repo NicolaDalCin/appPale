@@ -503,6 +503,73 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
     return map;
   }
 
+  async listRecentExerciseIds(limit = 12): Promise<string[]> {
+    const rows = await this.db.getAllAsync<{ exercise_id: string }>(
+      `SELECT ws.exercise_id, MAX(COALESCE(sess.finished_at, sess.started_at)) as last_used
+       FROM workout_sets ws
+       JOIN workout_sessions sess ON sess.id = ws.session_id
+       GROUP BY ws.exercise_id
+       ORDER BY last_used DESC
+       LIMIT ?`,
+      [limit]
+    );
+    return rows.map((r) => r.exercise_id);
+  }
+
+  async importSessionsBulk(
+    sessions: WorkoutSession[]
+  ): Promise<{ imported: number; skippedDuplicates: number; setsImported: number }> {
+    let imported = 0;
+    let skippedDuplicates = 0;
+    let setsImported = 0;
+
+    await this.db.withTransactionAsync(async () => {
+      for (const s of sessions) {
+        const dup = await this.db.getFirstAsync<{ id: string }>(
+          'SELECT id FROM workout_sessions WHERE LOWER(name) = LOWER(?) AND started_at = ? LIMIT 1',
+          [s.name, s.startedAt]
+        );
+        if (dup) {
+          skippedDuplicates += 1;
+          continue;
+        }
+
+        await this.db.runAsync(
+          `INSERT INTO workout_sessions
+            (id, template_id, name, started_at, finished_at, duration_sec, total_volume_kg, notes)
+           VALUES (?, NULL, ?, ?, ?, ?, ?, ?)`,
+          [s.id, s.name, s.startedAt, s.finishedAt, s.durationSec, s.totalVolumeKg, s.notes]
+        );
+
+        for (const set of s.sets) {
+          await this.db.runAsync(
+            `INSERT INTO workout_sets
+              (id, session_id, exercise_id, exercise_name, set_number, weight_kg, reps, rpe, is_failure, completed, rest_seconds, completed_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              set.id,
+              s.id,
+              set.exerciseId,
+              set.exerciseName,
+              set.setNumber,
+              set.weightKg,
+              set.reps,
+              set.rpe,
+              set.isFailure ? 1 : 0,
+              set.completed ? 1 : 0,
+              set.restSeconds,
+              set.completedAt,
+            ]
+          );
+          setsImported += 1;
+        }
+        imported += 1;
+      }
+    });
+
+    return { imported, skippedDuplicates, setsImported };
+  }
+
   async getStats(): Promise<WorkoutStats> {
     const rows = await this.db.getAllAsync<{
       finished_at: string;

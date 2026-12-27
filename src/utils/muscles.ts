@@ -170,6 +170,33 @@ export function getRawMusclesForGroup(groupId: MuscleGroupId): string[] {
   return MUSCLE_GROUP_MAP[groupId]?.rawMuscles ?? [];
 }
 
+export type RadarAxisId = 'back' | 'chest' | 'abs' | 'shoulders' | 'arms' | 'legs';
+
+export interface RadarAxisMeta {
+  id: RadarAxisId;
+  label: string;
+}
+
+// Ordine esagonale orario partendo dall'alto (come radar chart standard)
+export const RADAR_AXES: RadarAxisMeta[] = [
+  { id: 'back', label: 'Schiena' },
+  { id: 'chest', label: 'Petto' },
+  { id: 'abs', label: 'Addome' },
+  { id: 'shoulders', label: 'Spalle' },
+  { id: 'arms', label: 'Braccia' },
+  { id: 'legs', label: 'Gambe' },
+];
+
+export function mapRawMuscleToRadarAxis(rawMuscle?: string | null): RadarAxisId {
+  const m = (rawMuscle ?? '').trim().toLowerCase();
+  if (m === 'chest') return 'chest';
+  if (m === 'lats' || m === 'middle back' || m === 'lower back' || m === 'traps') return 'back';
+  if (m === 'abdominals') return 'abs';
+  if (m === 'shoulders' || m === 'neck') return 'shoulders';
+  if (m === 'biceps' || m === 'triceps' || m === 'forearms') return 'arms';
+  return 'legs';
+}
+
 export const QUICK_EQUIPMENT_FILTERS: Array<{ id: string; label: string }> = [
   { id: 'all', label: 'Tutto' },
   { id: 'barbell', label: 'Bilanciere' },

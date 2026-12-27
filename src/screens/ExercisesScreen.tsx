@@ -283,7 +283,7 @@ export function ExercisesScreen() {
                   }
                   style={({ pressed }) => [styles.exRow, pressed && styles.exRowPressed]}
                 >
-                  <ExerciseThumbnail exercise={item} size={58} borderRadius={12} />
+                  <ExerciseThumbnail exercise={item} size={50} shape="circle" />
                   <View style={styles.exInfo}>
                     <Text style={styles.exName} numberOfLines={2}>
                       {item.name}

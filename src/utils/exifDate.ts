@@ -130,3 +130,25 @@ export function formatDuration(totalSeconds: number): string {
   }
   return `${pad2(mins)}:${pad2(secs)}`;
 }
+
+export function formatDurationHuman(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(clamped / 3600);
+  const mins = Math.floor((clamped % 3600) / 60);
+  if (hrs > 0) {
+    return `${hrs}h ${mins}min`;
+  }
+  return `${Math.max(1, mins)}min`;
+}
+
+export function formatRelativeItalianDate(isoOrDate: string, now: Date = new Date()): string {
+  const target = parseLocalDateString(isoOrDate.slice(0, 10));
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0, 0);
+  const diffDays = Math.round((today.getTime() - target.getTime()) / (1000 * 60 * 60 * 24));
+  if (diffDays === 0) return 'Oggi';
+  if (diffDays === 1) return 'Ieri';
+  if (diffDays > 1 && diffDays < 7) return `${diffDays} giorni fa`;
+  if (diffDays >= 7 && diffDays < 14) return '1 settimana fa';
+  if (diffDays >= 14 && diffDays < 30) return `${Math.floor(diffDays / 7)} settimane fa`;
+  return formatItalianDate(isoOrDate.slice(0, 10));
+}

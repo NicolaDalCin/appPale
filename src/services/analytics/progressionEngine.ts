@@ -1,10 +1,14 @@
-import type { Exercise } from '../../types/models';
+import type { Exercise, WorkoutSession } from '../../types/models';
 import {
+  RADAR_AXES,
   getMuscleGroupMeta,
   getPrimaryMuscleGroup,
   mapRawMuscleToGroup,
+  mapRawMuscleToRadarAxis,
   type MuscleGroupId,
+  type RadarAxisId,
 } from '../../utils/muscles';
+import { classifyMovementPattern } from '../../utils/movementPattern';
 
 export const SECONDARY_MUSCLE_WEIGHT = 0.3;
 
@@ -535,4 +539,183 @@ export function computeMuscleProgression(
 
   results.sort((a, b) => b.deltaPct - a.deltaPct);
   return results;
+}
+
+export interface RadarAxisDatum {
+  axis: RadarAxisId;
+  label: string;
+  currentSets: number;
+  previousSets: number;
+  currentNorm: number; // 0..1
+  previousNorm: number; // 0..1
+}
+
+export interface PeriodComparisonStats {
+  workouts: number;
+  durationSec: number;
+  volumeKg: number;
+  sets: number;
+  prevWorkouts: number;
+  prevDurationSec: number;
+  prevVolumeKg: number;
+  prevSets: number;
+  deltaWorkouts: number | null;
+  deltaDurationSec: number | null;
+  deltaVolumeKg: number | null;
+  deltaSets: number | null;
+}
+
+function accumulateAxisWeights(
+  sets: HistoricalSetEntry[],
+  exerciseLookup: Map<string, Pick<Exercise, 'name' | 'primaryMuscles' | 'secondaryMuscles' | 'mechanic' | 'force'>>,
+  startMs: number | null,
+  endMs: number
+): Record<RadarAxisId, number> {
+  const acc: Record<RadarAxisId, number> = {
+    back: 0,
+    chest: 0,
+    abs: 0,
+    shoulders: 0,
+    arms: 0,
+    legs: 0,
+  };
+
+  for (const s of sets) {
+    const t = new Date(s.sessionDate).getTime();
+    if (Number.isNaN(t) || t > endMs) continue;
+    if (startMs != null && t < startMs) continue;
+
+    const ex = exerciseLookup.get(s.exerciseId);
+    if (!ex) continue;
+
+    const pattern = classifyMovementPattern(ex);
+    const primaryAxis = mapRawMuscleToRadarAxis(ex.primaryMuscles[0]);
+
+    // Muscolo primario sempre 1.0 serie (un solo contributo per asse)
+    acc[primaryAxis] += 1.0;
+
+    // Contributi secondari realistici in base al pattern motorio:
+    // - Spinte petto (panca, inclinata, chest press): tricipiti/braccia esclusi (stimolo diretto trascurabile per conteggio serie braccia)
+    // - Spinte verticali spalle: braccia +0.25
+    // - Tirate schiena (row, lat, trazioni): braccia +0.25, spalle +0.25
+    // - Hinge/stacchi: schiena +0.35
+    // - Isolamenti / squat / core: nessun secondario aggiuntivo
+    if (pattern === 'horizontal_push' || pattern === 'incline_push' || pattern === 'decline_push') {
+      if (primaryAxis !== 'shoulders') acc.shoulders += 0.25;
+    } else if (pattern === 'vertical_push') {
+      if (primaryAxis !== 'arms') acc.arms += 0.25;
+    } else if (pattern === 'horizontal_pull' || pattern === 'vertical_pull') {
+      if (primaryAxis !== 'arms') acc.arms += 0.25;
+      if (primaryAxis !== 'shoulders') acc.shoulders += 0.25;
+    } else if (pattern === 'hinge') {
+      if (primaryAxis !== 'back') acc.back += 0.35;
+    }
+  }
+
+  for (const key of Object.keys(acc) as RadarAxisId[]) {
+    acc[key] = round1(acc[key]);
+  }
+  return acc;
+}
+
+/**
+ * Calcola la distribuzione su 6 assi (Schiena, Petto, Addome, Spalle, Braccia, Gambe)
+ * per periodo Attuale vs Precedente con normalizzazione condivisa 0..1.
+ */
+export function computeRadarMuscleDistribution(
+  sets: HistoricalSetEntry[],
+  exerciseLookup: Map<
+    string,
+    Pick<Exercise, 'name' | 'primaryMuscles' | 'secondaryMuscles' | 'mechanic' | 'force'>
+  >,
+  rangeDays: number | null,
+  now: Date = new Date()
+): RadarAxisDatum[] {
+  const endMs = now.getTime();
+  const currentStartMs = rangeDays != null ? endMs - rangeDays * 24 * 60 * 60 * 1000 : null;
+  const current = accumulateAxisWeights(sets, exerciseLookup, currentStartMs, endMs);
+
+  const previous: Record<RadarAxisId, number> =
+    rangeDays != null && currentStartMs != null
+      ? accumulateAxisWeights(
+          sets,
+          exerciseLookup,
+          currentStartMs - rangeDays * 24 * 60 * 60 * 1000,
+          currentStartMs - 1
+        )
+      : { back: 0, chest: 0, abs: 0, shoulders: 0, arms: 0, legs: 0 };
+
+  const maxVal = Math.max(
+    1,
+    ...RADAR_AXES.map((a) => Math.max(current[a.id], previous[a.id]))
+  );
+
+  return RADAR_AXES.map((axis) => ({
+    axis: axis.id,
+    label: axis.label,
+    currentSets: current[axis.id],
+    previousSets: previous[axis.id],
+    currentNorm: Math.min(1, current[axis.id] / maxVal),
+    previousNorm: Math.min(1, previous[axis.id] / maxVal),
+  }));
+}
+
+/**
+ * Calcola i 4 KPI del periodo selezionato (Allenamenti, Durata, Volume, Serie)
+ * con delta rispetto al periodo precedente di uguale durata.
+ */
+export function computePeriodComparisonStats(
+  sessions: WorkoutSession[],
+  rangeDays: number | null,
+  now: Date = new Date()
+): PeriodComparisonStats {
+  const endMs = now.getTime();
+  const startMs = rangeDays != null ? endMs - rangeDays * 24 * 60 * 60 * 1000 : null;
+  const prevStartMs =
+    rangeDays != null && startMs != null ? startMs - rangeDays * 24 * 60 * 60 * 1000 : null;
+
+  let workouts = 0;
+  let durationSec = 0;
+  let volumeKg = 0;
+  let sets = 0;
+
+  let prevWorkouts = 0;
+  let prevDurationSec = 0;
+  let prevVolumeKg = 0;
+  let prevSets = 0;
+
+  for (const s of sessions) {
+    if (!s.finishedAt) continue;
+    const t = new Date(s.finishedAt).getTime();
+    if (Number.isNaN(t) || t > endMs) continue;
+    const completedSets = s.sets.filter((x) => x.completed).length;
+
+    if (startMs == null || t >= startMs) {
+      workouts += 1;
+      durationSec += s.durationSec;
+      volumeKg += s.totalVolumeKg;
+      sets += completedSets;
+    } else if (prevStartMs != null && t >= prevStartMs && t < startMs) {
+      prevWorkouts += 1;
+      prevDurationSec += s.durationSec;
+      prevVolumeKg += s.totalVolumeKg;
+      prevSets += completedSets;
+    }
+  }
+
+  const hasComparison = rangeDays != null;
+  return {
+    workouts,
+    durationSec,
+    volumeKg: Math.round(volumeKg),
+    sets,
+    prevWorkouts,
+    prevDurationSec,
+    prevVolumeKg: Math.round(prevVolumeKg),
+    prevSets,
+    deltaWorkouts: hasComparison ? workouts - prevWorkouts : null,
+    deltaDurationSec: hasComparison ? durationSec - prevDurationSec : null,
+    deltaVolumeKg: hasComparison ? Math.round(volumeKg - prevVolumeKg) : null,
+    deltaSets: hasComparison ? sets - prevSets : null,
+  };
 }

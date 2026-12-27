@@ -8,24 +8,27 @@ import {
   ArrowLeftRight,
   Camera,
   ChevronRight,
-  PieChart,
+  Dumbbell,
   Play,
+  Radar,
   ScanLine,
   Settings,
 } from 'lucide-react-native';
 import { getServices } from '../services';
 import type {
   DailyNutritionSummary,
+  Exercise,
   NutritionGoals,
   WorkoutSession,
   WorkoutStats,
-  WorkoutTemplate,
 } from '../types/models';
 import { toLocalDateString } from '../utils/exifDate';
 import { colors, radii, spacing, typography } from '../theme/tokens';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { TactileButton } from '../components/ui/TactileButton';
+import { EmptyState } from '../components/ui/EmptyState';
 import { MacroRings } from '../components/charts/MacroRings';
+import { SessionSummaryCard } from '../components/workout/SessionSummaryCard';
 import type { MainTabParamList, RootStackParamList } from '../navigation/types';
 
 type RootNav = NativeStackNavigationProp<RootStackParamList>;
@@ -57,26 +60,31 @@ export function HomeScreen() {
     volumeThisWeekKg: 0,
     weeklySeries: [],
   });
-  const [nextTemplate, setNextTemplate] = useState<WorkoutTemplate | null>(null);
+  const [lastSession, setLastSession] = useState<WorkoutSession | null>(null);
   const [activeSession, setActiveSession] = useState<WorkoutSession | null>(null);
+  const [exerciseMap, setExerciseMap] = useState<Map<string, Exercise>>(new Map());
 
   const load = useCallback(async () => {
     const svc = getServices();
     const today = toLocalDateString();
-    const [profile, nutSummary, nutGoals, wkStats, templates, active] = await Promise.all([
+    const [profile, nutSummary, nutGoals, wkStats, recent, active, catalog] = await Promise.all([
       svc.profile.getProfile(),
       svc.nutrition.getDailySummary(today),
       svc.nutrition.getGoals(),
       svc.workouts.getStats(),
-      svc.workouts.listTemplates(),
+      svc.workouts.listRecentSessions(1),
       svc.workouts.getActiveSession(),
+      svc.exercises.search({ limit: 1200 }),
     ]);
+    const map = new Map<string, Exercise>();
+    for (const e of catalog) map.set(e.id, e);
     setDisplayName(profile.displayName);
     setSummary(nutSummary);
     setGoals(nutGoals);
     setStats(wkStats);
-    setNextTemplate(templates[0] ?? null);
+    setLastSession(recent[0] ?? null);
     setActiveSession(active);
+    setExerciseMap(map);
   }, []);
 
   useFocusEffect(
@@ -84,16 +92,6 @@ export function HomeScreen() {
       load().catch(() => {});
     }, [load])
   );
-
-  const handleStartWorkout = async () => {
-    const svc = getServices();
-    if (activeSession) {
-      rootNav.navigate('ActiveWorkout', { sessionId: activeSession.id });
-      return;
-    }
-    const created = await svc.workouts.startSession(nextTemplate);
-    rootNav.navigate('ActiveWorkout', { sessionId: created.id });
-  };
 
   const weekdayLabel = new Date().toLocaleDateString('it-IT', {
     weekday: 'long',
@@ -104,7 +102,6 @@ export function HomeScreen() {
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        {/* Header pulito e umano */}
         <View style={styles.header}>
           <View style={{ gap: 2 }}>
             <Text style={styles.dateSub}>{weekdayLabel}</Text>
@@ -119,16 +116,15 @@ export function HomeScreen() {
           </Pressable>
         </View>
 
-        {/* Striscia riepilogo essenziale senza 3 box separati */}
         <View style={styles.statsStrip}>
           <View style={styles.statCell}>
             <Text style={styles.statNum}>{stats.streakDays}</Text>
-            <Text style={styles.statLbl}>giorni streak</Text>
+            <Text style={styles.statLbl}>Streak</Text>
           </View>
           <View style={styles.statDivider} />
           <View style={styles.statCell}>
             <Text style={styles.statNum}>{stats.sessionsThisWeek}</Text>
-            <Text style={styles.statLbl}>allenamenti 7g</Text>
+            <Text style={styles.statLbl}>7 giorni</Text>
           </View>
           <View style={styles.statDivider} />
           <View style={styles.statCell}>
@@ -137,38 +133,50 @@ export function HomeScreen() {
                 ? `${(stats.volumeThisWeekKg / 1000).toFixed(1)}t`
                 : `${stats.volumeThisWeekKg}kg`}
             </Text>
-            <Text style={styles.statLbl}>volume 7g</Text>
+            <Text style={styles.statLbl}>Volume 7g</Text>
           </View>
         </View>
 
-        {/* Prossimo allenamento */}
-        <SurfaceCard accented={Boolean(activeSession)} style={styles.card}>
-          <View style={styles.cardHeader}>
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={styles.cardKicker}>
-                {activeSession ? 'Sessione in corso' : 'Prossimo allenamento'}
+        {/* Banner compatto se c'è una sessione attiva */}
+        {activeSession ? (
+          <SurfaceCard accented style={styles.activeCard}>
+            <View style={styles.cardHeader}>
+              <Text style={styles.activeTitle} numberOfLines={1}>
+                {activeSession.name}
               </Text>
-              <Text style={styles.cardTitle}>
-                {activeSession ? activeSession.name : nextTemplate?.name ?? 'Allenamento libero'}
-              </Text>
+              <Text style={styles.activeTag}>In corso</Text>
             </View>
-            <Pressable onPress={() => tabNav.navigate('WorkoutTab')} hitSlop={8}>
-              <Text style={styles.linkText}>Schede</Text>
-            </Pressable>
-          </View>
-          <Text style={styles.cardSub}>
-            {activeSession
-              ? `${activeSession.sets.filter((s) => s.completed).length} di ${activeSession.sets.length} serie completate`
-              : nextTemplate
-                ? `${nextTemplate.exercises.length} esercizi · circa ${nextTemplate.estimatedMinutes} min`
-                : 'Inizia senza scheda o creane una.'}
-          </Text>
-          <TactileButton
-            label={activeSession ? 'Riprendi allenamento' : 'Inizia ora'}
-            onPress={handleStartWorkout}
-            icon={<Play size={16} color={colors.onAccent} fill={colors.onAccent} />}
+            <TactileButton
+              label="Riprendi allenamento"
+              compact
+              onPress={() => rootNav.navigate('ActiveWorkout', { sessionId: activeSession.id })}
+              icon={<Play size={15} color={colors.onAccent} fill={colors.onAccent} />}
+            />
+          </SurfaceCard>
+        ) : null}
+
+        {/* Ultimo allenamento (sostituisce Prossimo allenamento) */}
+        {lastSession ? (
+          <SessionSummaryCard
+            session={lastSession}
+            exerciseMap={exerciseMap}
+            kicker="Ultimo allenamento"
+            onPressHeader={() =>
+              rootNav.navigate('WorkoutDetail', {
+                sessionId: lastSession.id,
+                session: lastSession,
+              })
+            }
           />
-        </SurfaceCard>
+        ) : (
+          <EmptyState
+            icon={<Dumbbell size={22} color={colors.textSecondary} />}
+            title="Nessun allenamento"
+            description="Inizia una sessione o importa da Hevy."
+            actionLabel="Vai ad Allenamento"
+            onAction={() => tabNav.navigate('WorkoutTab')}
+          />
+        )}
 
         {/* Riepilogo calorie e macro */}
         <SurfaceCard style={styles.card}>
@@ -202,30 +210,23 @@ export function HomeScreen() {
           </View>
         </SurfaceCard>
 
-        {/* Accesso diretto al Recap Distretti */}
-        <Pressable onPress={() => rootNav.navigate('MuscleRecap')}>
-          <SurfaceCard style={styles.recapRow}>
-            <View style={styles.recapIcon}>
-              <PieChart size={20} color={colors.accent} />
-            </View>
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={styles.recapTitle}>Recap distretti muscolari</Text>
-              <Text style={styles.recapSub}>
-                Grafico a torta serie (0.3x secondari) e trend 1RM
-              </Text>
-            </View>
-            <ChevronRight size={18} color={colors.textMuted} />
-          </SurfaceCard>
-        </Pressable>
-
-        {/* Azioni rapide pulite (riga compatta, non 2x2 AI tiles) */}
+        {/* Scorciatoie pulite */}
         <View style={styles.quickList}>
+          <Pressable
+            onPress={() => rootNav.navigate('MuscleRecap')}
+            style={styles.quickRow}
+          >
+            <Radar size={18} color={colors.secondary} />
+            <Text style={styles.quickLabel}>Distribuzione muscoli</Text>
+            <ChevronRight size={16} color={colors.textMuted} />
+          </Pressable>
+          <View style={styles.quickSep} />
           <Pressable
             onPress={() => rootNav.navigate('LoadConverter')}
             style={styles.quickRow}
           >
-            <ArrowLeftRight size={18} color={colors.secondary} />
-            <Text style={styles.quickLabel}>Converti carico tra macchinari</Text>
+            <ArrowLeftRight size={18} color={colors.accent} />
+            <Text style={styles.quickLabel}>Convertitore carico</Text>
             <ChevronRight size={16} color={colors.textMuted} />
           </Pressable>
           <View style={styles.quickSep} />
@@ -233,17 +234,8 @@ export function HomeScreen() {
             onPress={() => rootNav.navigate('MachineScanner')}
             style={styles.quickRow}
           >
-            <ScanLine size={18} color={colors.accent} />
-            <Text style={styles.quickLabel}>Analizza leva di un macchinario</Text>
-            <ChevronRight size={16} color={colors.textMuted} />
-          </Pressable>
-          <View style={styles.quickSep} />
-          <Pressable
-            onPress={() => rootNav.navigate('ProgressPhotoCapture')}
-            style={styles.quickRow}
-          >
-            <Camera size={18} color={colors.warning} />
-            <Text style={styles.quickLabel}>Nuova foto progresso</Text>
+            <ScanLine size={18} color={colors.textPrimary} />
+            <Text style={styles.quickLabel}>Scanner macchinario</Text>
             <ChevronRight size={16} color={colors.textMuted} />
           </Pressable>
         </View>
@@ -315,6 +307,18 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: colors.textMuted,
   },
+  activeCard: {
+    gap: spacing.sm,
+  },
+  activeTitle: {
+    ...typography.section,
+    flex: 1,
+  },
+  activeTag: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.accent,
+  },
   card: {
     gap: spacing.md,
   },
@@ -324,18 +328,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: spacing.sm,
   },
-  cardKicker: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.accent,
-  },
   cardTitle: {
     ...typography.title,
     fontSize: 19,
-  },
-  cardSub: {
-    fontSize: 13,
-    color: colors.textSecondary,
   },
   linkText: {
     fontSize: 13,
@@ -373,26 +368,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: colors.accent,
   },
-  recapRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-  },
-  recapIcon: {
-    width: 42,
-    height: 42,
-    borderRadius: radii.inner,
-    backgroundColor: colors.accentMuted,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  recapTitle: {
-    ...typography.bodyMedium,
-  },
-  recapSub: {
-    fontSize: 12,
-    color: colors.textSecondary,
-  },
   quickList: {
     backgroundColor: colors.surface1,
     borderRadius: radii.card,
@@ -404,7 +379,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.md,
-    minHeight: 54,
+    minHeight: 52,
   },
   quickLabel: {
     flex: 1,

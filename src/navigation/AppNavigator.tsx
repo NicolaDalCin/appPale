@@ -4,9 +4,9 @@ import { NavigationContainer, DarkTheme } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import {
-  BookOpen,
   Dumbbell,
   Home,
+  User,
   Users,
   Utensils,
 } from 'lucide-react-native';
@@ -15,6 +15,7 @@ import { HomeScreen } from '../screens/HomeScreen';
 import { WorkoutScreen } from '../screens/WorkoutScreen';
 import { ActiveWorkoutScreen } from '../screens/ActiveWorkoutScreen';
 import { TemplateEditorScreen } from '../screens/TemplateEditorScreen';
+import { WorkoutDetailScreen } from '../screens/WorkoutDetailScreen';
 import { ExercisesScreen } from '../screens/ExercisesScreen';
 import { ExerciseDetailScreen } from '../screens/ExerciseDetailScreen';
 import { BiomechanicsLabScreen } from '../screens/BiomechanicsLabScreen';
@@ -27,6 +28,7 @@ import { ProgressPhotoCaptureScreen } from '../screens/ProgressPhotoCaptureScree
 import { PhotoCompareScreen } from '../screens/PhotoCompareScreen';
 import { PhotoDetailScreen } from '../screens/PhotoDetailScreen';
 import { MuscleRecapScreen } from '../screens/MuscleRecapScreen';
+import { ProfileScreen } from '../screens/ProfileScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
 import type { MainTabParamList, RootStackParamList } from './types';
 
@@ -84,14 +86,6 @@ function MainTabs() {
         }}
       />
       <Tab.Screen
-        name="ExercisesTab"
-        component={ExercisesScreen}
-        options={{
-          title: 'Esercizi',
-          tabBarIcon: ({ color, size }) => <BookOpen size={size - 2} color={color} />,
-        }}
-      />
-      <Tab.Screen
         name="NutritionTab"
         component={NutritionScreen}
         options={{
@@ -105,6 +99,14 @@ function MainTabs() {
         options={{
           title: 'Social',
           tabBarIcon: ({ color, size }) => <Users size={size - 2} color={color} />,
+        }}
+      />
+      <Tab.Screen
+        name="ProfileTab"
+        component={ProfileScreen}
+        options={{
+          title: 'Profilo',
+          tabBarIcon: ({ color, size }) => <User size={size - 2} color={color} />,
         }}
       />
     </Tab.Navigator>
@@ -178,7 +180,17 @@ export function AppNavigator() {
         <Stack.Screen
           name="MuscleRecap"
           component={MuscleRecapScreen}
-          options={{ title: 'Recap Distretti' }}
+          options={{ title: 'Distribuzione muscoli' }}
+        />
+        <Stack.Screen
+          name="ExercisesLibrary"
+          component={ExercisesScreen}
+          options={{ headerShown: false }}
+        />
+        <Stack.Screen
+          name="WorkoutDetail"
+          component={WorkoutDetailScreen}
+          options={{ title: 'Dettaglio allenamento' }}
         />
       </Stack.Navigator>
     </NavigationContainer>

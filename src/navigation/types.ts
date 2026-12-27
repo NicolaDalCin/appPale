@@ -1,16 +1,16 @@
 import type {
-  BiomechanicsProfile,
   Exercise,
   ProgressPhoto,
   ScannedMachineResult,
+  WorkoutSession,
 } from '../types/models';
 
 export type MainTabParamList = {
   HomeTab: undefined;
   WorkoutTab: undefined;
-  ExercisesTab: undefined;
   NutritionTab: undefined;
   ProgressSocialTab: undefined;
+  ProfileTab: undefined;
 };
 
 export interface ActiveSwapContext {
@@ -45,4 +45,6 @@ export type RootStackParamList = {
   PhotoCompare: { initialPhotoIds?: [string, string] } | undefined;
   PhotoDetail: { photoId: string; photo?: ProgressPhoto };
   MuscleRecap: undefined;
+  ExercisesLibrary: undefined;
+  WorkoutDetail: { sessionId: string; session?: WorkoutSession };
 };

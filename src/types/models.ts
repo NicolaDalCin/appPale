@@ -1,3 +1,5 @@
+import type { MovementPattern } from '../utils/movementPattern';
+
 export const EXERCISE_IMAGE_BASE_URL =
   'https://raw.githubusercontent.com/yuhonas/free-exercise-db/main/exercises/';
 
@@ -158,6 +160,7 @@ export interface BiomechanicsProfile {
   exerciseId: string | null;
   exerciseName: string;
   gymLabel: string;
+  movementPattern?: MovementPattern;
   resistanceType: ResistanceType;
   loadArmM: number; // L_load (m)
   effortArmM: number; // L_effort (m)

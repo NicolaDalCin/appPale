@@ -8,13 +8,16 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { CloudOff, Database, KeyRound, ShieldCheck, Trash2 } from 'lucide-react-native';
+import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system/legacy';
+import { FileSpreadsheet, KeyRound, ShieldCheck, Trash2 } from 'lucide-react-native';
 import { getServices } from '../services';
 import {
   clearAllAIKeys,
   loadAISettings,
   saveAISettings,
 } from '../services/ai/visionService';
+import { importHevyCsvToDatabase } from '../services/import/hevyCsvImporter';
 import type { AIProvider } from '../types/models';
 import { colors, radii, spacing, typography } from '../theme/tokens';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
@@ -34,6 +37,7 @@ export function SettingsScreen() {
   const [goalF, setGoalF] = useState('75');
   const [exerciseCount, setExerciseCount] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [importing, setImporting] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -93,18 +97,65 @@ export function SettingsScreen() {
     ]);
   };
 
+  const handleImportHevy = async () => {
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: ['text/csv', 'text/comma-separated-values', '*/*'],
+        copyToCacheDirectory: true,
+      });
+      if (picked.canceled || !picked.assets?.[0]) return;
+      setImporting(true);
+      const csvText = await FileSystem.readAsStringAsync(picked.assets[0].uri, {
+        encoding: FileSystem.EncodingType.UTF8,
+      });
+      const svc = getServices();
+      const summary = await importHevyCsvToDatabase(csvText, {
+        getAllExercises: () => svc.exercises.search({ limit: 2000 }),
+        createCustomExercise: (input) => svc.exercises.createCustom(input),
+        importSessionsBulk: (list) => svc.workouts.importSessionsBulk(list),
+      });
+      setExerciseCount(await svc.exercises.count());
+      const dupLine =
+        summary.workoutsSkippedDuplicates > 0
+          ? `\nDuplicati saltati: ${summary.workoutsSkippedDuplicates}`
+          : '';
+      Alert.alert(
+        'Importazione completata',
+        `Importati ${summary.workoutsImported} allenamenti, ${summary.setsImported} serie e ${summary.exercisesMatched + summary.exercisesCreated} esercizi (${summary.exercisesCreated} nuovi).${dupLine}`
+      );
+    } catch (e) {
+      Alert.alert(
+        'Errore importazione Hevy',
+        e instanceof Error ? e.message : 'File CSV non valido.'
+      );
+    } finally {
+      setImporting(false);
+    }
+  };
+
   return (
     <SafeAreaView style={styles.safe} edges={['bottom']}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        {/* Importa da Hevy */}
+        <SurfaceCard style={styles.card}>
+          <View style={styles.cardTitleRow}>
+            <FileSpreadsheet size={18} color={colors.accent} />
+            <Text style={styles.cardTitle}>Importa da Hevy (CSV)</Text>
+          </View>
+          <TactileButton
+            label={importing ? 'Importazione...' : 'Seleziona file CSV'}
+            loading={importing}
+            onPress={handleImportHevy}
+            icon={<FileSpreadsheet size={16} color={colors.onAccent} />}
+          />
+        </SurfaceCard>
+
         {/* AI Vision */}
         <SurfaceCard style={styles.card}>
           <View style={styles.cardTitleRow}>
             <KeyRound size={18} color={colors.accent} />
-            <Text style={styles.cardTitle}>AI Vision Scanner (SecureStore)</Text>
+            <Text style={styles.cardTitle}>AI Vision</Text>
           </View>
-          <Text style={styles.helper}>
-            Le chiavi restano cifrate solo sul dispositivo tramite expo-secure-store e chiamano direttamente Gemini o OpenAI.
-          </Text>
 
           <View style={styles.chipRow}>
             <ChipFilter
@@ -229,26 +280,6 @@ export function SettingsScreen() {
               />
             </View>
           </View>
-        </SurfaceCard>
-
-        {/* Stato Storage & Predisposizione Firebase */}
-        <SurfaceCard style={styles.card}>
-          <View style={styles.cardTitleRow}>
-            <Database size={18} color={colors.textSecondary} />
-            <Text style={styles.cardTitle}>Architettura Local-First</Text>
-          </View>
-          <View style={styles.infoRow}>
-            <CloudOff size={16} color={colors.accent} />
-            <Text style={styles.infoText}>
-              Modalità 100% offline attiva. Nessun dato lascia il telefono tranne le foto inviate manualmente allo scanner AI.
-            </Text>
-          </View>
-          <Text style={styles.metaText}>
-            Database esercizi offline: {exerciseCount} voci (free-exercise-db).
-          </Text>
-          <Text style={styles.metaText}>
-            Layer predisposti: services/storage, services/sync, services/social (pronti per Firebase Auth, Firestore e Storage).
-          </Text>
         </SurfaceCard>
 
         <TactileButton label="Salva Impostazioni" onPress={handleSave} loading={saving} />

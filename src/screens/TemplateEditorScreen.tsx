@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   Alert,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -11,8 +10,9 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useRoute } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
-import { Plus, Search, Trash2, X } from 'lucide-react-native';
+import { Plus, Trash2 } from 'lucide-react-native';
 import { getServices } from '../services';
 import type { Exercise, TemplateExercise } from '../types/models';
 import { createId } from '../utils/id';
@@ -22,27 +22,37 @@ import { TactileButton } from '../components/ui/TactileButton';
 import { MonoLabel } from '../components/ui/MonoLabel';
 import { NumericStepper } from '../components/ui/NumericStepper';
 import { ExerciseThumbnail } from '../components/exercises/ExerciseThumbnail';
-import { getEquipmentLabelIt, getMuscleLabelIt } from '../utils/muscles';
+import { ExercisePickerModal } from '../components/exercises/ExercisePickerModal';
 import type { RootStackParamList } from '../navigation/types';
 
 type RouteT = RouteProp<RootStackParamList, 'TemplateEditor'>;
+type NavT = NativeStackNavigationProp<RootStackParamList>;
 
 export function TemplateEditorScreen() {
   const route = useRoute<RouteT>();
-  const nav = useNavigation();
+  const nav = useNavigation<NavT>();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [estimatedMinutes, setEstimatedMinutes] = useState(60);
   const [exercises, setExercises] = useState<TemplateExercise[]>([]);
+  const [exerciseMap, setExerciseMap] = useState<Map<string, Exercise>>(new Map());
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const [results, setResults] = useState<Exercise[]>([]);
 
   useEffect(() => {
+    const svc = getServices();
+    svc.exercises
+      .search({ limit: 1200 })
+      .then((list) => {
+        const m = new Map<string, Exercise>();
+        for (const e of list) m.set(e.id, e);
+        setExerciseMap(m);
+      })
+      .catch(() => {});
+
     const id = route.params?.templateId;
     if (!id) return;
-    getServices()
-      .workouts.getTemplateById(id)
+    svc.workouts
+      .getTemplateById(id)
       .then((tpl) => {
         if (!tpl) return;
         setName(tpl.name);
@@ -53,15 +63,12 @@ export function TemplateEditorScreen() {
       .catch(() => {});
   }, [route.params?.templateId]);
 
-  useEffect(() => {
-    if (!pickerOpen) return;
-    getServices()
-      .exercises.search({ query, limit: 40 })
-      .then(setResults)
-      .catch(() => {});
-  }, [pickerOpen, query]);
-
   const addExercise = (ex: Exercise) => {
+    setExerciseMap((prev) => {
+      const next = new Map(prev);
+      next.set(ex.id, ex);
+      return next;
+    });
     setExercises((prev) => [
       ...prev,
       {
@@ -76,7 +83,6 @@ export function TemplateEditorScreen() {
       },
     ]);
     setPickerOpen(false);
-    setQuery('');
   };
 
   const handleSave = async () => {
@@ -85,7 +91,7 @@ export function TemplateEditorScreen() {
       return;
     }
     if (exercises.length === 0) {
-      Alert.alert('Aggiungi esercizi', 'Inserisci almeno un esercizio nella scheda.');
+      Alert.alert('Aggiungi esercizi', 'Inserisci almeno un esercizio.');
       return;
     }
     await getServices().workouts.saveTemplate({
@@ -103,28 +109,28 @@ export function TemplateEditorScreen() {
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <SurfaceCard style={styles.card}>
           <View style={styles.field}>
-            <MonoLabel>NOME SCHEDA</MonoLabel>
+            <MonoLabel>Nome scheda</MonoLabel>
             <TextInput
               style={styles.input}
               value={name}
               onChangeText={setName}
-              placeholder="Es. Upper A Forza"
+              placeholder="Es. Upper A"
               placeholderTextColor={colors.textMuted}
             />
           </View>
           <View style={styles.field}>
-            <MonoLabel>DESCRIZIONE</MonoLabel>
+            <MonoLabel>Note</MonoLabel>
             <TextInput
-              style={[styles.input, { minHeight: 68, textAlignVertical: 'top', paddingTop: 12 }]}
+              style={[styles.input, { minHeight: 60, textAlignVertical: 'top', paddingTop: 12 }]}
               value={description}
               onChangeText={setDescription}
-              placeholder="Obiettivo, focus muscolare, note..."
+              placeholder="Opzionale"
               placeholderTextColor={colors.textMuted}
               multiline
             />
           </View>
           <NumericStepper
-            label="DURATA STIMATA"
+            label="Durata stimata"
             value={estimatedMinutes}
             onChange={setEstimatedMinutes}
             step={5}
@@ -135,10 +141,15 @@ export function TemplateEditorScreen() {
         </SurfaceCard>
 
         <View style={styles.listSection}>
-          <MonoLabel>ESERCIZI ({exercises.length})</MonoLabel>
+          <MonoLabel>Esercizi ({exercises.length})</MonoLabel>
           {exercises.map((ex, idx) => (
             <SurfaceCard key={ex.id} style={styles.exCard}>
               <View style={styles.exTop}>
+                <ExerciseThumbnail
+                  exercise={exerciseMap.get(ex.exerciseId)}
+                  size={40}
+                  shape="circle"
+                />
                 <Text style={styles.exName} numberOfLines={2}>
                   {idx + 1}. {ex.exerciseName}
                 </Text>
@@ -151,7 +162,7 @@ export function TemplateEditorScreen() {
               </View>
               <View style={styles.exControls}>
                 <View style={styles.ctrlCol}>
-                  <MonoLabel>SERIE</MonoLabel>
+                  <MonoLabel>Serie</MonoLabel>
                   <TextInput
                     style={styles.smallInput}
                     keyboardType="numeric"
@@ -166,7 +177,7 @@ export function TemplateEditorScreen() {
                   />
                 </View>
                 <View style={styles.ctrlCol}>
-                  <MonoLabel>REPS</MonoLabel>
+                  <MonoLabel>Reps</MonoLabel>
                   <TextInput
                     style={styles.smallInput}
                     value={ex.targetReps}
@@ -178,7 +189,7 @@ export function TemplateEditorScreen() {
                   />
                 </View>
                 <View style={styles.ctrlCol}>
-                  <MonoLabel>REC. (S)</MonoLabel>
+                  <MonoLabel>Rec. (s)</MonoLabel>
                   <TextInput
                     style={styles.smallInput}
                     keyboardType="numeric"
@@ -199,49 +210,26 @@ export function TemplateEditorScreen() {
           ))}
 
           <TactileButton
-            label="Aggiungi Esercizio da Libreria"
+            label="Aggiungi esercizio"
             variant="surface"
             icon={<Plus size={16} color={colors.textPrimary} />}
             onPress={() => setPickerOpen(true)}
           />
         </View>
 
-        <TactileButton label="Salva Scheda" onPress={handleSave} />
+        <TactileButton label="Salva scheda" onPress={handleSave} />
       </ScrollView>
 
-      <Modal visible={pickerOpen} animationType="slide" onRequestClose={() => setPickerOpen(false)}>
-        <SafeAreaView style={styles.modalSafe}>
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>Scegli esercizio</Text>
-            <Pressable onPress={() => setPickerOpen(false)} style={styles.closeBtn}>
-              <X size={20} color={colors.textPrimary} />
-            </Pressable>
-          </View>
-          <View style={styles.searchBox}>
-            <Search size={18} color={colors.textMuted} />
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Cerca esercizio, muscolo o attrezzo..."
-              placeholderTextColor={colors.textMuted}
-              value={query}
-              onChangeText={setQuery}
-            />
-          </View>
-          <ScrollView contentContainerStyle={styles.pickerList}>
-            {results.map((ex) => (
-              <Pressable key={ex.id} onPress={() => addExercise(ex)} style={styles.pickerItem}>
-                <ExerciseThumbnail exercise={ex} size={50} borderRadius={10} />
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={styles.pickerName} numberOfLines={2}>{ex.name}</Text>
-                  <Text style={styles.pickerMeta}>
-                    {getMuscleLabelIt(ex.primaryMuscles[0])} · {getEquipmentLabelIt(ex.equipment)}
-                  </Text>
-                </View>
-              </Pressable>
-            ))}
-          </ScrollView>
-        </SafeAreaView>
-      </Modal>
+      <ExercisePickerModal
+        visible={pickerOpen}
+        mode="add"
+        onClose={() => setPickerOpen(false)}
+        onSelect={addExercise}
+        onInspectExercise={(ex) => {
+          setPickerOpen(false);
+          nav.navigate('ExerciseDetail', { exerciseId: ex.id, exercise: ex });
+        }}
+      />
     </SafeAreaView>
   );
 }
@@ -281,16 +269,15 @@ const styles = StyleSheet.create({
   exTop: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing.sm,
+    gap: spacing.sm + 2,
   },
   exName: {
     ...typography.bodyMedium,
     flex: 1,
   },
   delBtn: {
-    width: 40,
-    height: 40,
+    width: 38,
+    height: 38,
     borderRadius: radii.sm,
     backgroundColor: colors.dangerMuted,
     alignItems: 'center',
@@ -315,65 +302,5 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
-  },
-  modalSafe: {
-    flex: 1,
-    backgroundColor: colors.bg,
-    padding: spacing.lg,
-    gap: spacing.md,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  modalTitle: {
-    ...typography.title,
-  },
-  closeBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: radii.control,
-    backgroundColor: colors.surface2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  searchBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    backgroundColor: colors.surface1,
-    borderRadius: radii.control,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    paddingHorizontal: spacing.md,
-    minHeight: 48,
-  },
-  searchInput: {
-    flex: 1,
-    color: colors.textPrimary,
-    fontSize: 15,
-  },
-  pickerList: {
-    gap: spacing.sm,
-    paddingBottom: spacing.xxl,
-  },
-  pickerItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-    backgroundColor: colors.surface1,
-    borderRadius: radii.inner,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.sm + 2,
-  },
-  pickerName: {
-    ...typography.bodyMedium,
-  },
-  pickerMeta: {
-    fontSize: 12,
-    color: colors.textSecondary,
-    textTransform: 'capitalize',
   },
 });

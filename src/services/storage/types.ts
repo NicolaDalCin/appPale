@@ -57,6 +57,10 @@ export interface WorkoutRepository {
   getExerciseHistorySets(exerciseId: string): Promise<HistoricalSetEntry[]>;
   getAllCompletedSetsWithDate(): Promise<HistoricalSetEntry[]>;
   getExerciseSummaryMap(): Promise<Record<string, ExerciseBaseline>>;
+  listRecentExerciseIds(limit?: number): Promise<string[]>;
+  importSessionsBulk(
+    sessions: WorkoutSession[]
+  ): Promise<{ imported: number; skippedDuplicates: number; setsImported: number }>;
   getStats(): Promise<WorkoutStats>;
 }
 

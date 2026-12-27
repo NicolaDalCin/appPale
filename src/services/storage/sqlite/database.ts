@@ -37,8 +37,55 @@ async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
   await db.execAsync('PRAGMA foreign_keys = ON;');
 
   await createSchema(db);
+  await runMigrations(db);
   await runSeedIfNeeded(db);
   return db;
+}
+
+async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
+  // Migrazione sicura per installazioni esistenti create prima della colonna movement_pattern
+  try {
+    await db.execAsync('ALTER TABLE biomechanics_profiles ADD COLUMN movement_pattern TEXT;');
+  } catch {
+    // Colonna già presente
+  }
+  // Aggiorna movement_pattern e inserisce eventuali nuovi preset comparabili
+  for (const p of DEFAULT_BIOMECHANICS_PROFILES) {
+    await db.runAsync(
+      `INSERT OR IGNORE INTO biomechanics_profiles
+        (id, name, exercise_id, exercise_name, gym_label, movement_pattern, resistance_type, load_arm_m, effort_arm_m,
+         start_angle_deg, end_angle_deg, load_offset_deg, arm_tare_kg, pulley_ratio,
+         cam_curve_factor, concentric_time_sec, default_reps, notes, image_uri, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+      [
+        p.id,
+        p.name,
+        p.exerciseId,
+        p.exerciseName,
+        p.gymLabel,
+        p.movementPattern ?? null,
+        p.resistanceType,
+        p.loadArmM,
+        p.effortArmM,
+        p.startAngleDeg,
+        p.endAngleDeg,
+        p.loadOffsetDeg,
+        p.armTareKg,
+        p.pulleyRatio,
+        p.camCurveFactor,
+        p.concentricTimeSec,
+        p.defaultReps,
+        p.notes,
+        p.createdAt,
+      ]
+    );
+    if (p.movementPattern) {
+      await db.runAsync(
+        'UPDATE biomechanics_profiles SET movement_pattern = ? WHERE id = ? AND (movement_pattern IS NULL OR movement_pattern = "")',
+        [p.movementPattern, p.id]
+      );
+    }
+  }
 }
 
 async function createSchema(db: SQLite.SQLiteDatabase): Promise<void> {
@@ -157,6 +204,7 @@ async function createSchema(db: SQLite.SQLiteDatabase): Promise<void> {
       exercise_id TEXT,
       exercise_name TEXT NOT NULL,
       gym_label TEXT NOT NULL DEFAULT '',
+      movement_pattern TEXT,
       resistance_type TEXT NOT NULL,
       load_arm_m REAL NOT NULL,
       effort_arm_m REAL NOT NULL,
@@ -326,16 +374,17 @@ async function runSeedIfNeeded(db: SQLite.SQLiteDatabase): Promise<void> {
       for (const p of DEFAULT_BIOMECHANICS_PROFILES) {
         await db.runAsync(
           `INSERT OR IGNORE INTO biomechanics_profiles
-            (id, name, exercise_id, exercise_name, gym_label, resistance_type, load_arm_m, effort_arm_m,
+            (id, name, exercise_id, exercise_name, gym_label, movement_pattern, resistance_type, load_arm_m, effort_arm_m,
              start_angle_deg, end_angle_deg, load_offset_deg, arm_tare_kg, pulley_ratio,
              cam_curve_factor, concentric_time_sec, default_reps, notes, image_uri, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
           [
             p.id,
             p.name,
             p.exerciseId,
             p.exerciseName,
             p.gymLabel,
+            p.movementPattern ?? null,
             p.resistanceType,
             p.loadArmM,
             p.effortArmM,

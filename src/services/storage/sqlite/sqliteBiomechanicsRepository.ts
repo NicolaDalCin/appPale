@@ -1,5 +1,6 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import type { BiomechanicsProfile, ResistanceType } from '../../../types/models';
+import type { MovementPattern } from '../../../utils/movementPattern';
 import { createId } from '../../../utils/id';
 import type { BiomechanicsRepository } from '../types';
 
@@ -9,6 +10,7 @@ interface BiomechanicsRow {
   exercise_id: string | null;
   exercise_name: string;
   gym_label: string;
+  movement_pattern: string | null;
   resistance_type: ResistanceType;
   load_arm_m: number;
   effort_arm_m: number;
@@ -32,6 +34,7 @@ function mapRow(row: BiomechanicsRow): BiomechanicsProfile {
     exerciseId: row.exercise_id,
     exerciseName: row.exercise_name,
     gymLabel: row.gym_label,
+    movementPattern: (row.movement_pattern as MovementPattern) ?? undefined,
     resistanceType: row.resistance_type,
     loadArmM: row.load_arm_m,
     effortArmM: row.effort_arm_m,
@@ -84,16 +87,17 @@ export class SqliteBiomechanicsRepository implements BiomechanicsRepository {
 
     await this.db.runAsync(
       `INSERT OR REPLACE INTO biomechanics_profiles
-        (id, name, exercise_id, exercise_name, gym_label, resistance_type, load_arm_m, effort_arm_m,
+        (id, name, exercise_id, exercise_name, gym_label, movement_pattern, resistance_type, load_arm_m, effort_arm_m,
          start_angle_deg, end_angle_deg, load_offset_deg, arm_tare_kg, pulley_ratio,
          cam_curve_factor, concentric_time_sec, default_reps, notes, image_uri, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         input.name.trim(),
         input.exerciseId ?? null,
         input.exerciseName.trim(),
         input.gymLabel.trim(),
+        input.movementPattern ?? null,
         input.resistanceType,
         input.loadArmM,
         input.effortArmM,

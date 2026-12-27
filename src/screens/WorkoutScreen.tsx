@@ -19,14 +19,13 @@ import {
   Trash2,
 } from 'lucide-react-native';
 import { getServices } from '../services';
-import type { WorkoutSession, WorkoutTemplate } from '../types/models';
-import { formatDuration, formatItalianDate } from '../utils/exifDate';
+import type { Exercise, WorkoutSession, WorkoutTemplate } from '../types/models';
 import { colors, radii, spacing, typography } from '../theme/tokens';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { TactileButton } from '../components/ui/TactileButton';
 import { SectionHeader } from '../components/ui/SectionHeader';
 import { EmptyState } from '../components/ui/EmptyState';
-import { MonoLabel } from '../components/ui/MonoLabel';
+import { SessionSummaryCard } from '../components/workout/SessionSummaryCard';
 import type { RootStackParamList } from '../navigation/types';
 
 type RootNav = NativeStackNavigationProp<RootStackParamList>;
@@ -36,17 +35,22 @@ export function WorkoutScreen() {
   const [templates, setTemplates] = useState<WorkoutTemplate[]>([]);
   const [recentSessions, setRecentSessions] = useState<WorkoutSession[]>([]);
   const [activeSession, setActiveSession] = useState<WorkoutSession | null>(null);
+  const [exerciseMap, setExerciseMap] = useState<Map<string, Exercise>>(new Map());
 
   const load = useCallback(async () => {
     const svc = getServices();
-    const [tpls, recent, active] = await Promise.all([
+    const [tpls, recent, active, catalog] = await Promise.all([
       svc.workouts.listTemplates(),
-      svc.workouts.listRecentSessions(10),
+      svc.workouts.listRecentSessions(8),
       svc.workouts.getActiveSession(),
+      svc.exercises.search({ limit: 1200 }),
     ]);
+    const map = new Map<string, Exercise>();
+    for (const e of catalog) map.set(e.id, e);
     setTemplates(tpls);
     setRecentSessions(recent);
     setActiveSession(active);
+    setExerciseMap(map);
   }, []);
 
   useFocusEffect(
@@ -191,18 +195,14 @@ export function WorkoutScreen() {
             />
           ) : (
             recentSessions.map((sess) => (
-              <SurfaceCard key={sess.id} style={styles.historyRow}>
-                <View style={styles.historyLeft}>
-                  <Text style={styles.historyName}>{sess.name}</Text>
-                  <Text style={styles.historyDate}>
-                    {sess.finishedAt ? formatItalianDate(sess.finishedAt.slice(0, 10)) : ''}
-                  </Text>
-                </View>
-                <View style={styles.historyRight}>
-                  <Text style={styles.historyVol}>{sess.totalVolumeKg.toLocaleString('it-IT')} kg</Text>
-                  <Text style={styles.historyDur}>{formatDuration(sess.durationSec)}</Text>
-                </View>
-              </SurfaceCard>
+              <SessionSummaryCard
+                key={sess.id}
+                session={sess}
+                exerciseMap={exerciseMap}
+                onPressHeader={() =>
+                  nav.navigate('WorkoutDetail', { sessionId: sess.id, session: sess })
+                }
+              />
             ))
           )}
         </View>
