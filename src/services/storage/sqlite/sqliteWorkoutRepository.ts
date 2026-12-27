@@ -1,0 +1,488 @@
+import type { SQLiteDatabase } from 'expo-sqlite';
+import type {
+  LastExercisePerformance,
+  TemplateExercise,
+  WeeklyVolumePoint,
+  WorkoutSession,
+  WorkoutSet,
+  WorkoutStats,
+  WorkoutTemplate,
+} from '../../../types/models';
+import { createId } from '../../../utils/id';
+import { toLocalDateString } from '../../../utils/exifDate';
+import type { WorkoutRepository } from '../types';
+
+interface TemplateRow {
+  id: string;
+  name: string;
+  description: string;
+  estimated_minutes: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface TemplateExerciseRow {
+  id: string;
+  template_id: string;
+  exercise_id: string;
+  exercise_name: string;
+  sort_order: number;
+  target_sets: number;
+  target_reps: string;
+  rest_seconds: number;
+  biomechanics_profile_id: string | null;
+}
+
+interface SessionRow {
+  id: string;
+  template_id: string | null;
+  name: string;
+  started_at: string;
+  finished_at: string | null;
+  duration_sec: number;
+  total_volume_kg: number;
+  notes: string;
+}
+
+interface SetRow {
+  id: string;
+  session_id: string;
+  exercise_id: string;
+  exercise_name: string;
+  set_number: number;
+  weight_kg: number;
+  reps: number;
+  rpe: number | null;
+  is_failure: number;
+  completed: number;
+  rest_seconds: number;
+  completed_at: string | null;
+}
+
+function mapTemplateExercise(row: TemplateExerciseRow): TemplateExercise {
+  return {
+    id: row.id,
+    templateId: row.template_id,
+    exerciseId: row.exercise_id,
+    exerciseName: row.exercise_name,
+    sortOrder: row.sort_order,
+    targetSets: row.target_sets,
+    targetReps: row.target_reps,
+    restSeconds: row.rest_seconds,
+    biomechanicsProfileId: row.biomechanics_profile_id,
+  };
+}
+
+function mapSet(row: SetRow): WorkoutSet {
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    exerciseId: row.exercise_id,
+    exerciseName: row.exercise_name,
+    setNumber: row.set_number,
+    weightKg: row.weight_kg,
+    reps: row.reps,
+    rpe: row.rpe,
+    isFailure: row.is_failure === 1,
+    completed: row.completed === 1,
+    restSeconds: row.rest_seconds,
+    completedAt: row.completed_at,
+  };
+}
+
+export class SqliteWorkoutRepository implements WorkoutRepository {
+  constructor(private readonly db: SQLiteDatabase) {}
+
+  async listTemplates(): Promise<WorkoutTemplate[]> {
+    const rows = await this.db.getAllAsync<TemplateRow>(
+      'SELECT * FROM workout_templates ORDER BY updated_at DESC'
+    );
+    const result: WorkoutTemplate[] = [];
+    for (const row of rows) {
+      const exRows = await this.db.getAllAsync<TemplateExerciseRow>(
+        'SELECT * FROM workout_template_exercises WHERE template_id = ? ORDER BY sort_order ASC',
+        [row.id]
+      );
+      result.push({
+        id: row.id,
+        name: row.name,
+        description: row.description,
+        estimatedMinutes: row.estimated_minutes,
+        exercises: exRows.map(mapTemplateExercise),
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      });
+    }
+    return result;
+  }
+
+  async getTemplateById(id: string): Promise<WorkoutTemplate | null> {
+    const row = await this.db.getFirstAsync<TemplateRow>(
+      'SELECT * FROM workout_templates WHERE id = ?',
+      [id]
+    );
+    if (!row) return null;
+    const exRows = await this.db.getAllAsync<TemplateExerciseRow>(
+      'SELECT * FROM workout_template_exercises WHERE template_id = ? ORDER BY sort_order ASC',
+      [id]
+    );
+    return {
+      id: row.id,
+      name: row.name,
+      description: row.description,
+      estimatedMinutes: row.estimated_minutes,
+      exercises: exRows.map(mapTemplateExercise),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async saveTemplate(
+    input: Omit<WorkoutTemplate, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ): Promise<WorkoutTemplate> {
+    const now = new Date().toISOString();
+    const id = input.id ?? createId('tpl');
+    const existing = await this.getTemplateById(id);
+    const createdAt = existing?.createdAt ?? now;
+
+    await this.db.withTransactionAsync(async () => {
+      await this.db.runAsync(
+        `INSERT OR REPLACE INTO workout_templates
+          (id, name, description, estimated_minutes, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [id, input.name.trim(), input.description.trim(), input.estimatedMinutes, createdAt, now]
+      );
+      await this.db.runAsync('DELETE FROM workout_template_exercises WHERE template_id = ?', [id]);
+      for (let i = 0; i < input.exercises.length; i++) {
+        const ex = input.exercises[i];
+        await this.db.runAsync(
+          `INSERT INTO workout_template_exercises
+            (id, template_id, exercise_id, exercise_name, sort_order, target_sets, target_reps, rest_seconds, biomechanics_profile_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            ex.id || createId('tple'),
+            id,
+            ex.exerciseId,
+            ex.exerciseName,
+            i,
+            ex.targetSets,
+            ex.targetReps,
+            ex.restSeconds,
+            ex.biomechanicsProfileId ?? null,
+          ]
+        );
+      }
+    });
+
+    const saved = await this.getTemplateById(id);
+    if (!saved) {
+      throw new Error('Impossibile salvare la scheda.');
+    }
+    return saved;
+  }
+
+  async deleteTemplate(id: string): Promise<void> {
+    await this.db.withTransactionAsync(async () => {
+      await this.db.runAsync('DELETE FROM workout_template_exercises WHERE template_id = ?', [id]);
+      await this.db.runAsync('DELETE FROM workout_templates WHERE id = ?', [id]);
+    });
+  }
+
+  async startSession(template?: WorkoutTemplate | null, customName?: string): Promise<WorkoutSession> {
+    const existingActive = await this.getActiveSession();
+    if (existingActive) {
+      return existingActive;
+    }
+
+    const sessionId = createId('ws');
+    const startedAt = new Date().toISOString();
+    const name = customName?.trim() || template?.name || 'Allenamento Libero';
+    const sets: WorkoutSet[] = [];
+
+    await this.db.withTransactionAsync(async () => {
+      await this.db.runAsync(
+        `INSERT INTO workout_sessions
+          (id, template_id, name, started_at, finished_at, duration_sec, total_volume_kg, notes)
+         VALUES (?, ?, ?, ?, NULL, 0, 0, '')`,
+        [sessionId, template?.id ?? null, name, startedAt]
+      );
+
+      if (template) {
+        for (const ex of template.exercises) {
+          const prev = await this.getLastPerformanceForExercise(ex.exerciseId);
+          const defaultReps = parseInt(ex.targetReps.split('-')[0] || '10', 10) || 10;
+          for (let s = 1; s <= ex.targetSets; s++) {
+            const setObj: WorkoutSet = {
+              id: createId('set'),
+              sessionId,
+              exerciseId: ex.exerciseId,
+              exerciseName: ex.exerciseName,
+              setNumber: s,
+              weightKg: prev?.weightKg ?? 0,
+              reps: prev?.reps ?? defaultReps,
+              rpe: null,
+              isFailure: false,
+              completed: false,
+              restSeconds: ex.restSeconds || 90,
+              completedAt: null,
+            };
+            await this.db.runAsync(
+              `INSERT INTO workout_sets
+                (id, session_id, exercise_id, exercise_name, set_number, weight_kg, reps, rpe, is_failure, completed, rest_seconds, completed_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, ?, NULL)`,
+              [
+                setObj.id,
+                sessionId,
+                setObj.exerciseId,
+                setObj.exerciseName,
+                setObj.setNumber,
+                setObj.weightKg,
+                setObj.reps,
+                setObj.restSeconds,
+              ]
+            );
+            sets.push(setObj);
+          }
+        }
+      }
+    });
+
+    return {
+      id: sessionId,
+      templateId: template?.id ?? null,
+      name,
+      startedAt,
+      finishedAt: null,
+      durationSec: 0,
+      totalVolumeKg: 0,
+      notes: '',
+      sets,
+    };
+  }
+
+  async getActiveSession(): Promise<WorkoutSession | null> {
+    const row = await this.db.getFirstAsync<SessionRow>(
+      'SELECT * FROM workout_sessions WHERE finished_at IS NULL ORDER BY started_at DESC LIMIT 1'
+    );
+    if (!row) return null;
+    return this.attachSets(row);
+  }
+
+  async getSessionById(id: string): Promise<WorkoutSession | null> {
+    const row = await this.db.getFirstAsync<SessionRow>(
+      'SELECT * FROM workout_sessions WHERE id = ?',
+      [id]
+    );
+    if (!row) return null;
+    return this.attachSets(row);
+  }
+
+  async listRecentSessions(limit = 20): Promise<WorkoutSession[]> {
+    const rows = await this.db.getAllAsync<SessionRow>(
+      'SELECT * FROM workout_sessions WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT ?',
+      [limit]
+    );
+    const sessions: WorkoutSession[] = [];
+    for (const row of rows) {
+      sessions.push(await this.attachSets(row));
+    }
+    return sessions;
+  }
+
+  async upsertSet(set: WorkoutSet): Promise<WorkoutSet> {
+    const completedAt = set.completed ? set.completedAt ?? new Date().toISOString() : null;
+    await this.db.runAsync(
+      `INSERT OR REPLACE INTO workout_sets
+        (id, session_id, exercise_id, exercise_name, set_number, weight_kg, reps, rpe, is_failure, completed, rest_seconds, completed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        set.id,
+        set.sessionId,
+        set.exerciseId,
+        set.exerciseName,
+        set.setNumber,
+        set.weightKg,
+        set.reps,
+        set.rpe,
+        set.isFailure ? 1 : 0,
+        set.completed ? 1 : 0,
+        set.restSeconds,
+        completedAt,
+      ]
+    );
+    return { ...set, completedAt };
+  }
+
+  async deleteSet(setId: string): Promise<void> {
+    await this.db.runAsync('DELETE FROM workout_sets WHERE id = ?', [setId]);
+  }
+
+  async replaceExerciseInSession(
+    sessionId: string,
+    oldExerciseId: string,
+    newExerciseId: string,
+    newExerciseName: string,
+    suggestedWeightKg: number
+  ): Promise<WorkoutSet[]> {
+    await this.db.runAsync(
+      `UPDATE workout_sets
+       SET exercise_id = ?, exercise_name = ?,
+           weight_kg = CASE WHEN completed = 0 THEN ? ELSE weight_kg END
+       WHERE session_id = ? AND exercise_id = ?`,
+      [newExerciseId, newExerciseName, suggestedWeightKg, sessionId, oldExerciseId]
+    );
+    const rows = await this.db.getAllAsync<SetRow>(
+      'SELECT * FROM workout_sets WHERE session_id = ? ORDER BY rowid ASC',
+      [sessionId]
+    );
+    return rows.map(mapSet);
+  }
+
+  async finishSession(sessionId: string, notes = ''): Promise<WorkoutSession> {
+    const session = await this.getSessionById(sessionId);
+    if (!session) throw new Error('Sessione non trovata.');
+
+    const finishedAt = new Date().toISOString();
+    const durationSec = Math.max(
+      1,
+      Math.round((new Date(finishedAt).getTime() - new Date(session.startedAt).getTime()) / 1000)
+    );
+    const totalVolumeKg = session.sets
+      .filter((s) => s.completed)
+      .reduce((acc, s) => acc + s.weightKg * s.reps, 0);
+
+    await this.db.runAsync(
+      `UPDATE workout_sessions
+       SET finished_at = ?, duration_sec = ?, total_volume_kg = ?, notes = ?
+       WHERE id = ?`,
+      [finishedAt, durationSec, Math.round(totalVolumeKg), notes.trim(), sessionId]
+    );
+
+    return {
+      ...session,
+      finishedAt,
+      durationSec,
+      totalVolumeKg: Math.round(totalVolumeKg),
+      notes: notes.trim(),
+    };
+  }
+
+  async discardSession(sessionId: string): Promise<void> {
+    await this.db.withTransactionAsync(async () => {
+      await this.db.runAsync('DELETE FROM workout_sets WHERE session_id = ?', [sessionId]);
+      await this.db.runAsync('DELETE FROM workout_sessions WHERE id = ?', [sessionId]);
+    });
+  }
+
+  async getLastPerformanceForExercise(exerciseId: string): Promise<LastExercisePerformance | null> {
+    const row = await this.db.getFirstAsync<{
+      exercise_id: string;
+      weight_kg: number;
+      reps: number;
+      rpe: number | null;
+      is_failure: number;
+      finished_at: string;
+    }>(
+      `SELECT ws.exercise_id, ws.weight_kg, ws.reps, ws.rpe, ws.is_failure, sess.finished_at
+       FROM workout_sets ws
+       JOIN workout_sessions sess ON sess.id = ws.session_id
+       WHERE ws.exercise_id = ? AND ws.completed = 1 AND sess.finished_at IS NOT NULL
+       ORDER BY sess.finished_at DESC, ws.weight_kg DESC, ws.reps DESC
+       LIMIT 1`,
+      [exerciseId]
+    );
+    if (!row) return null;
+    return {
+      exerciseId: row.exercise_id,
+      weightKg: row.weight_kg,
+      reps: row.reps,
+      rpe: row.rpe,
+      isFailure: row.is_failure === 1,
+      sessionDate: row.finished_at,
+    };
+  }
+
+  async getStats(): Promise<WorkoutStats> {
+    const rows = await this.db.getAllAsync<{
+      finished_at: string;
+      total_volume_kg: number;
+    }>(
+      'SELECT finished_at, total_volume_kg FROM workout_sessions WHERE finished_at IS NOT NULL ORDER BY finished_at DESC'
+    );
+
+    const totalSessions = rows.length;
+    const now = new Date();
+    const sevenDaysAgo = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+
+    let sessionsThisWeek = 0;
+    let volumeThisWeekKg = 0;
+    const uniqueDays = new Set<string>();
+
+    for (const r of rows) {
+      const dt = new Date(r.finished_at);
+      uniqueDays.add(toLocalDateString(dt));
+      if (dt.getTime() >= sevenDaysAgo) {
+        sessionsThisWeek += 1;
+        volumeThisWeekKg += r.total_volume_kg;
+      }
+    }
+
+    // Calcolo streak giornaliero consecutivo partendo da oggi o ieri
+    let streakDays = 0;
+    const cursor = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
+    if (!uniqueDays.has(toLocalDateString(cursor))) {
+      cursor.setDate(cursor.getDate() - 1);
+    }
+    while (uniqueDays.has(toLocalDateString(cursor))) {
+      streakDays += 1;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+
+    // Serie ultime 6 settimane
+    const weeklySeries: WeeklyVolumePoint[] = [];
+    for (let w = 5; w >= 0; w--) {
+      const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() - w * 7, 23, 59, 59);
+      const start = new Date(end.getTime() - 7 * 24 * 60 * 60 * 1000);
+      let vol = 0;
+      let cnt = 0;
+      for (const r of rows) {
+        const t = new Date(r.finished_at).getTime();
+        if (t > start.getTime() && t <= end.getTime()) {
+          vol += r.total_volume_kg;
+          cnt += 1;
+        }
+      }
+      weeklySeries.push({
+        weekLabel: `S-${w === 0 ? 'att' : w}`,
+        volumeKg: Math.round(vol),
+        sessionsCount: cnt,
+      });
+    }
+
+    return {
+      streakDays,
+      sessionsThisWeek,
+      totalSessions,
+      volumeThisWeekKg: Math.round(volumeThisWeekKg),
+      weeklySeries,
+    };
+  }
+
+  private async attachSets(row: SessionRow): Promise<WorkoutSession> {
+    const setRows = await this.db.getAllAsync<SetRow>(
+      'SELECT * FROM workout_sets WHERE session_id = ? ORDER BY rowid ASC',
+      [row.id]
+    );
+    return {
+      id: row.id,
+      templateId: row.template_id,
+      name: row.name,
+      startedAt: row.started_at,
+      finishedAt: row.finished_at,
+      durationSec: row.duration_sec,
+      totalVolumeKg: row.total_volume_kg,
+      notes: row.notes,
+      sets: setRows.map(mapSet),
+    };
+  }
+}
