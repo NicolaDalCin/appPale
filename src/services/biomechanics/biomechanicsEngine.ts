@@ -80,13 +80,18 @@ function computeInstantForceN(
       return Math.max(0.1 * baseWeightN, baseWeightN * ratio * camMod * bellComponent);
     }
     case 'cable_pulley': {
-      // Cavo/carrucola: tensione quasi costante modulata dal rapporto carrucole (1:1 o 1:2)
-      // e dalla leggera variazione dell'angolo del cavo rispetto al vettore di trazione
+      // Cavo/carrucola: modella sia il rapporto carrucole (1:1 o 1:2) sia la linea di trazione
+      // rispetto al segmento lungo il ROM tramite camCurveFactor (-0.35 lengthened, +0.35 shortened, 0 costante)
+      // e loadOffsetDeg (altezza carrucola/angolo partenza)
       const pulleyDivisor = profile.pulleyRatio === 2 ? 2 : 1;
-      const lineAngleDeg = clamp(angleDeg, -65, 65);
-      const alignmentFactor = Math.max(0.55, Math.abs(Math.cos(degToRad(lineAngleDeg * 0.45))));
+      const lineAngleDeg = clamp(angleDeg + profile.loadOffsetDeg * 0.5, -75, 75);
+      const alignmentFactor = Math.max(0.55, Math.abs(Math.cos(degToRad(lineAngleDeg * 0.42))));
+      const cableSlope = 1 + profile.camCurveFactor * (progress01 * 2 - 1);
       const armFactor = clamp(loadArm / effortArm, 0.5, 1.5);
-      return (baseWeightN / pulleyDivisor) * alignmentFactor * armFactor;
+      return Math.max(
+        0.12 * baseWeightN,
+        (baseWeightN / pulleyDivisor) * alignmentFactor * cableSlope * armFactor
+      );
     }
   }
 }
@@ -114,6 +119,32 @@ function classifyCurveShape(points: ForceCurvePoint[]): CurveProfileShape {
     return 'descending';
   }
   return 'bell';
+}
+
+export type ForceProfileBias = 'lengthened' | 'mid_range' | 'shortened' | 'constant';
+
+export function getForceProfileBias(
+  analysis: Pick<ForceCurveAnalysis, 'points' | 'peakProgressPct' | 'peakForceN' | 'minForceN'>
+): ForceProfileBias {
+  if (analysis.peakForceN <= 0) return 'constant';
+  const variation = (analysis.peakForceN - analysis.minForceN) / analysis.peakForceN;
+  if (variation < 0.14) return 'constant';
+  if (analysis.peakProgressPct <= 30) return 'lengthened';
+  if (analysis.peakProgressPct >= 70) return 'shortened';
+  return 'mid_range';
+}
+
+export function getForceProfileBiasLabel(bias: ForceProfileBias): string {
+  switch (bias) {
+    case 'lengthened':
+      return 'Lengthened (Allungamento)';
+    case 'mid_range':
+      return 'Mid-Range (Metà ROM)';
+    case 'shortened':
+      return 'Shortened (Chiusura)';
+    case 'constant':
+      return 'Costante (Cavo)';
+  }
 }
 
 export function getCurveShapeLabel(shape: CurveProfileShape): string {

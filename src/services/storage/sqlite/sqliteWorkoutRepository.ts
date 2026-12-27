@@ -285,7 +285,7 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
 
   async listRecentSessions(limit = 20): Promise<WorkoutSession[]> {
     const rows = await this.db.getAllAsync<SessionRow>(
-      'SELECT * FROM workout_sessions WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT ?',
+      'SELECT * FROM workout_sessions WHERE finished_at IS NOT NULL ORDER BY COALESCE(started_at, finished_at) DESC LIMIT ?',
       [limit]
     );
     const sessions: WorkoutSession[] = [];
@@ -422,12 +422,12 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
       rpe: number | null;
       is_failure: number;
     }>(
-      `SELECT ws.id, ws.session_id, sess.name as session_name, sess.finished_at as session_date,
+      `SELECT ws.id, ws.session_id, sess.name as session_name, COALESCE(sess.started_at, sess.finished_at) as session_date,
               ws.exercise_id, ws.exercise_name, ws.set_number, ws.weight_kg, ws.reps, ws.rpe, ws.is_failure
        FROM workout_sets ws
        JOIN workout_sessions sess ON sess.id = ws.session_id
        WHERE ws.exercise_id = ? AND ws.completed = 1 AND sess.finished_at IS NOT NULL
-       ORDER BY sess.finished_at ASC, ws.set_number ASC`,
+       ORDER BY COALESCE(sess.started_at, sess.finished_at) ASC, ws.set_number ASC`,
       [exerciseId]
     );
     return rows.map((r) => ({
@@ -459,12 +459,12 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
       rpe: number | null;
       is_failure: number;
     }>(
-      `SELECT ws.id, ws.session_id, sess.name as session_name, sess.finished_at as session_date,
+      `SELECT ws.id, ws.session_id, sess.name as session_name, COALESCE(sess.started_at, sess.finished_at) as session_date,
               ws.exercise_id, ws.exercise_name, ws.set_number, ws.weight_kg, ws.reps, ws.rpe, ws.is_failure
        FROM workout_sets ws
        JOIN workout_sessions sess ON sess.id = ws.session_id
        WHERE ws.completed = 1 AND sess.finished_at IS NOT NULL
-       ORDER BY sess.finished_at ASC, ws.set_number ASC`
+       ORDER BY COALESCE(sess.started_at, sess.finished_at) ASC, ws.set_number ASC`
     );
     return rows.map((r) => ({
       setId: r.id,
@@ -568,6 +568,118 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
     });
 
     return { imported, skippedDuplicates, setsImported };
+  }
+
+  async deleteHevyImportedSessions(): Promise<number> {
+    const countRow = await this.db.getFirstAsync<{ cnt: number }>(
+      "SELECT COUNT(*) as cnt FROM workout_sessions WHERE id LIKE 'hevy_%'"
+    );
+    const total = countRow?.cnt ?? 0;
+    await this.db.withTransactionAsync(async () => {
+      await this.db.runAsync("DELETE FROM workout_sets WHERE session_id LIKE 'hevy_%'");
+      await this.db.runAsync("DELETE FROM workout_sessions WHERE id LIKE 'hevy_%'");
+    });
+    return total;
+  }
+
+  async updateExerciseSessionLog(
+    sessionId: string,
+    exerciseId: string,
+    payload: {
+      dateKey: string;
+      sessionName: string;
+      sets: Array<{ id?: string; weightKg: number; reps: number; rpe: number | null; isFailure: boolean }>;
+    }
+  ): Promise<void> {
+    const session = await this.getSessionById(sessionId);
+    if (!session) throw new Error('Sessione non trovata.');
+
+    const existingExName =
+      session.sets.find((s) => s.exerciseId === exerciseId)?.exerciseName ?? exerciseId;
+
+    // Mantieni l'orario originale ma cambia la data reale (YYYY-MM-DD)
+    const oldStart = new Date(session.startedAt);
+    const timeMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(payload.dateKey.trim());
+    const newStart = timeMatch
+      ? new Date(
+          Number(timeMatch[1]),
+          Number(timeMatch[2]) - 1,
+          Number(timeMatch[3]),
+          Number.isNaN(oldStart.getTime()) ? 12 : oldStart.getHours(),
+          Number.isNaN(oldStart.getTime()) ? 0 : oldStart.getMinutes(),
+          0,
+          0
+        )
+      : oldStart;
+    const durationSec = Math.max(60, session.durationSec || 2700);
+    const newFinish = new Date(newStart.getTime() + durationSec * 1000);
+
+    await this.db.withTransactionAsync(async () => {
+      await this.db.runAsync(
+        'DELETE FROM workout_sets WHERE session_id = ? AND exercise_id = ?',
+        [sessionId, exerciseId]
+      );
+
+      for (let i = 0; i < payload.sets.length; i++) {
+        const s = payload.sets[i];
+        await this.db.runAsync(
+          `INSERT INTO workout_sets
+            (id, session_id, exercise_id, exercise_name, set_number, weight_kg, reps, rpe, is_failure, completed, rest_seconds, completed_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 90, ?)`,
+          [
+            s.id || createId('set'),
+            sessionId,
+            exerciseId,
+            existingExName,
+            i + 1,
+            Math.max(0, Math.round(s.weightKg * 100) / 100),
+            Math.max(0, Math.round(s.reps)),
+            s.rpe,
+            s.isFailure ? 1 : 0,
+            newStart.toISOString(),
+          ]
+        );
+      }
+
+      const volRow = await this.db.getFirstAsync<{ vol: number }>(
+        'SELECT COALESCE(SUM(weight_kg * reps), 0) as vol FROM workout_sets WHERE session_id = ? AND completed = 1',
+        [sessionId]
+      );
+
+      await this.db.runAsync(
+        `UPDATE workout_sessions
+         SET name = ?, started_at = ?, finished_at = ?, total_volume_kg = ?
+         WHERE id = ?`,
+        [
+          payload.sessionName.trim() || session.name,
+          newStart.toISOString(),
+          newFinish.toISOString(),
+          Math.round(volRow?.vol ?? 0),
+          sessionId,
+        ]
+      );
+    });
+  }
+
+  async deleteExerciseFromSession(sessionId: string, exerciseId: string): Promise<void> {
+    await this.db.withTransactionAsync(async () => {
+      await this.db.runAsync(
+        'DELETE FROM workout_sets WHERE session_id = ? AND exercise_id = ?',
+        [sessionId, exerciseId]
+      );
+      const rem = await this.db.getFirstAsync<{ cnt: number; vol: number }>(
+        'SELECT COUNT(*) as cnt, COALESCE(SUM(weight_kg * reps), 0) as vol FROM workout_sets WHERE session_id = ?',
+        [sessionId]
+      );
+      if ((rem?.cnt ?? 0) === 0) {
+        await this.db.runAsync('DELETE FROM workout_sessions WHERE id = ?', [sessionId]);
+      } else {
+        await this.db.runAsync(
+          'UPDATE workout_sessions SET total_volume_kg = ? WHERE id = ?',
+          [Math.round(rem?.vol ?? 0), sessionId]
+        );
+      }
+    });
   }
 
   async getStats(): Promise<WorkoutStats> {

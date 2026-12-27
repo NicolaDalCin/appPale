@@ -16,6 +16,7 @@ export interface Exercise {
   category: string;
   images: string[];
   isCustom: boolean;
+  movementPattern?: MovementPattern;
 }
 
 export interface ExerciseFilter {

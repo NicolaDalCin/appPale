@@ -13,12 +13,14 @@ interface MuscleRadarChartProps {
 export function MuscleRadarChart({
   data,
   showPrevious = true,
-  size = 280,
+  size = 260,
 }: MuscleRadarChartProps) {
-  const cx = size / 2;
-  const cy = size / 2;
-  const radius = size * 0.32;
-  const labelRadius = size * 0.43;
+  const vbWidth = 360;
+  const vbHeight = 276;
+  const cx = vbWidth / 2;
+  const cy = vbHeight / 2;
+  const radius = 84;
+  const labelRadius = 108;
   const rings = [0.25, 0.5, 0.75, 1];
   const count = data.length || 6;
 
@@ -40,7 +42,7 @@ export function MuscleRadarChart({
 
   return (
     <View style={styles.wrap}>
-      <Svg width={size} height={size}>
+      <Svg width="100%" height={size} viewBox={`0 0 ${vbWidth} ${vbHeight}`}>
         {/* Anelli esagonali concentrici */}
         {rings.map((ring) => (
           <Polygon

@@ -18,6 +18,8 @@ import { getServices } from '../services';
 import {
   analyzeForceCurve,
   getCurveShapeLabel,
+  getForceProfileBias,
+  getForceProfileBiasLabel,
 } from '../services/biomechanics/biomechanicsEngine';
 import type { BiomechanicsProfile, ResistanceType } from '../types/models';
 import { colors, radii, spacing, typography } from '../theme/tokens';
@@ -269,6 +271,14 @@ export function BiomechanicsLabScreen() {
             primaryLabel="F(θ) per 10 kg nominali"
             unit={unit}
           />
+
+          <View style={styles.biasBadgeRow}>
+            <View style={styles.biasBadge}>
+              <Text style={styles.biasBadgeText}>
+                {getForceProfileBiasLabel(getForceProfileBias(analysis))}
+              </Text>
+            </View>
+          </View>
 
           {/* Telemetria meccanica */}
           <View style={styles.telemetryGrid}>
@@ -579,6 +589,23 @@ const styles = StyleSheet.create({
   },
   unitTextActive: {
     color: colors.accent,
+  },
+  biasBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  biasBadge: {
+    backgroundColor: colors.secondaryMuted,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.28)',
+    paddingHorizontal: spacing.md,
+    paddingVertical: 5,
+  },
+  biasBadgeText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.secondary,
   },
   telemetryGrid: {
     flexDirection: 'row',

@@ -1,5 +1,8 @@
 import * as SQLite from 'expo-sqlite';
 import { generateFriendCode } from '../../../utils/id';
+import { inferMuscleAndEquipmentFromName } from '../../../utils/muscles';
+import { classifyMovementPattern } from '../../../utils/movementPattern';
+import { CUSTOM_SEED_EXERCISES } from '../../../data/customSeedExercises';
 import {
   DEFAULT_BIOMECHANICS_PROFILES,
   DEFAULT_DEMO_FEED,
@@ -43,13 +46,95 @@ async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
 }
 
 async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
-  // Migrazione sicura per installazioni esistenti create prima della colonna movement_pattern
+  // Migrazioni sicure per installazioni esistenti
   try {
     await db.execAsync('ALTER TABLE biomechanics_profiles ADD COLUMN movement_pattern TEXT;');
   } catch {
     // Colonna già presente
   }
-  // Aggiorna movement_pattern e inserisce eventuali nuovi preset comparabili
+  try {
+    await db.execAsync('ALTER TABLE exercises ADD COLUMN movement_pattern TEXT;');
+  } catch {
+    // Colonna già presente
+  }
+
+  // Inserimento idempotente esercizi moderni mancanti da free-exercise-db
+  for (const ex of CUSTOM_SEED_EXERCISES) {
+    const primaryMuscle = ex.primaryMuscles[0] ?? 'middle back';
+    await db.runAsync(
+      `INSERT OR IGNORE INTO exercises
+        (id, name, force, level, mechanic, equipment, primary_muscle, primary_muscles, secondary_muscles, instructions, category, images, is_custom, movement_pattern)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+      [
+        ex.id,
+        ex.name,
+        ex.force,
+        ex.level,
+        ex.mechanic,
+        ex.equipment,
+        primaryMuscle,
+        JSON.stringify(ex.primaryMuscles),
+        JSON.stringify(ex.secondaryMuscles),
+        JSON.stringify(ex.instructions),
+        ex.category,
+        JSON.stringify(ex.images),
+        ex.movementPattern ?? null,
+      ]
+    );
+  }
+
+  // Riclassificazione automatica degli esercizi personali già presenti con 'other' o mismatch noti (es. Alzate Laterali -> shoulders)
+  const customRows = await db.getAllAsync<{
+    id: string;
+    name: string;
+    primary_muscle: string;
+    equipment: string | null;
+  }>('SELECT id, name, primary_muscle, equipment FROM exercises WHERE is_custom = 1');
+
+  for (const row of customRows) {
+    const inferred = inferMuscleAndEquipmentFromName(row.name);
+    const current = (row.primary_muscle ?? '').toLowerCase();
+    const isBroken =
+      !current ||
+      current === 'other' ||
+      (current === 'lats' && /laterali|lateral raise|alzate|shoulder|spalle/i.test(row.name));
+    if (isBroken) {
+      const pattern = classifyMovementPattern({
+        name: row.name,
+        primaryMuscles: [inferred.muscle],
+        mechanic: null,
+        force: null,
+      });
+      await db.runAsync(
+        `UPDATE exercises
+         SET primary_muscle = ?, primary_muscles = ?, secondary_muscles = ?,
+             equipment = COALESCE(NULLIF(equipment, 'other'), ?), movement_pattern = ?
+         WHERE id = ?`,
+        [
+          inferred.muscle,
+          JSON.stringify([inferred.muscle]),
+          JSON.stringify(inferred.secondary),
+          inferred.equipment,
+          pattern,
+          row.id,
+        ]
+      );
+    }
+  }
+
+  // Nessun esercizio visibile deve avere 'other' come muscolo primario
+  const otherRows = await db.getAllAsync<{ id: string; name: string }>(
+    "SELECT id, name FROM exercises WHERE LOWER(primary_muscle) = 'other' OR primary_muscle = ''"
+  );
+  for (const row of otherRows) {
+    const inferred = inferMuscleAndEquipmentFromName(row.name);
+    await db.runAsync(
+      'UPDATE exercises SET primary_muscle = ?, primary_muscles = ? WHERE id = ?',
+      [inferred.muscle, JSON.stringify([inferred.muscle]), row.id]
+    );
+  }
+
+  // Aggiorna movement_pattern e inserisce eventuali nuovi preset biomeccanici comparabili
   for (const p of DEFAULT_BIOMECHANICS_PROFILES) {
     await db.runAsync(
       `INSERT OR IGNORE INTO biomechanics_profiles
@@ -79,12 +164,33 @@ async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
         p.createdAt,
       ]
     );
-    if (p.movementPattern) {
-      await db.runAsync(
-        'UPDATE biomechanics_profiles SET movement_pattern = ? WHERE id = ? AND (movement_pattern IS NULL OR movement_pattern = "")',
-        [p.movementPattern, p.id]
-      );
-    }
+    await db.runAsync(
+      `UPDATE biomechanics_profiles
+       SET movement_pattern = COALESCE(?, movement_pattern),
+           resistance_type = ?,
+           load_arm_m = ?,
+           effort_arm_m = ?,
+           start_angle_deg = ?,
+           end_angle_deg = ?,
+           load_offset_deg = ?,
+           arm_tare_kg = ?,
+           pulley_ratio = ?,
+           cam_curve_factor = ?
+       WHERE id = ?`,
+      [
+        p.movementPattern ?? null,
+        p.resistanceType,
+        p.loadArmM,
+        p.effortArmM,
+        p.startAngleDeg,
+        p.endAngleDeg,
+        p.loadOffsetDeg,
+        p.armTareKg,
+        p.pulleyRatio,
+        p.camCurveFactor,
+        p.id,
+      ]
+    );
   }
 }
 
@@ -123,7 +229,8 @@ async function createSchema(db: SQLite.SQLiteDatabase): Promise<void> {
       instructions TEXT NOT NULL,
       category TEXT NOT NULL,
       images TEXT NOT NULL,
-      is_custom INTEGER NOT NULL DEFAULT 0
+      is_custom INTEGER NOT NULL DEFAULT 0,
+      movement_pattern TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_exercises_name ON exercises(name);
     CREATE INDEX IF NOT EXISTS idx_exercises_primary_muscle ON exercises(primary_muscle);

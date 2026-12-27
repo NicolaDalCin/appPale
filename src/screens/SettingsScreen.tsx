@@ -133,6 +133,24 @@ export function SettingsScreen() {
     }
   };
 
+  const handleResetHevy = () => {
+    Alert.alert(
+      'Elimina log importati da Hevy',
+      'Vuoi eliminare tutte le sessioni importate da Hevy? Gli allenamenti registrati manualmente resteranno intatti.',
+      [
+        { text: 'Annulla', style: 'cancel' },
+        {
+          text: 'Elimina',
+          style: 'destructive',
+          onPress: async () => {
+            const deleted = await getServices().workouts.deleteHevyImportedSessions();
+            Alert.alert('Completato', `Eliminate ${deleted} sessioni importate da Hevy.`);
+          },
+        },
+      ]
+    );
+  };
+
   return (
     <SafeAreaView style={styles.safe} edges={['bottom']}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
@@ -147,6 +165,13 @@ export function SettingsScreen() {
             loading={importing}
             onPress={handleImportHevy}
             icon={<FileSpreadsheet size={16} color={colors.onAccent} />}
+          />
+          <TactileButton
+            label="Elimina log importati da Hevy"
+            variant="danger"
+            compact
+            onPress={handleResetHevy}
+            icon={<Trash2 size={15} color={colors.danger} />}
           />
         </SurfaceCard>
 

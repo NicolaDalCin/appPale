@@ -14,7 +14,11 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import { ArrowLeftRight, CheckCircle2, ChevronDown } from 'lucide-react-native';
 import { getServices } from '../services';
-import { compareAndConvertLoad } from '../services/biomechanics/biomechanicsEngine';
+import {
+  compareAndConvertLoad,
+  getForceProfileBias,
+  getForceProfileBiasLabel,
+} from '../services/biomechanics/biomechanicsEngine';
 import type { BiomechanicsProfile, Exercise } from '../types/models';
 import { getPrimaryMuscleGroup } from '../utils/muscles';
 import {
@@ -279,6 +283,19 @@ export function LoadConverterScreen() {
                 ).toFixed(1)} kg)`}
                 unit="N"
               />
+
+              <View style={styles.biasRow}>
+                <View style={[styles.biasPill, styles.biasPillAccent]}>
+                  <Text style={[styles.biasPillText, { color: colors.accent }]} numberOfLines={1}>
+                    {getForceProfileBiasLabel(getForceProfileBias(conversion.sourceAnalysis))}
+                  </Text>
+                </View>
+                <View style={[styles.biasPill, styles.biasPillSecondary]}>
+                  <Text style={[styles.biasPillText, { color: colors.secondary }]} numberOfLines={1}>
+                    {getForceProfileBiasLabel(getForceProfileBias(conversion.targetNormalized10))}
+                  </Text>
+                </View>
+              </View>
             </SurfaceCard>
 
             {route.params?.activeSwap ? (
@@ -431,5 +448,28 @@ const styles = StyleSheet.create({
   modeRow: {
     flexDirection: 'row',
     gap: spacing.sm,
+  },
+  biasRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs + 2,
+  },
+  biasPill: {
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  biasPillAccent: {
+    backgroundColor: colors.accentMuted,
+    borderColor: colors.accentBorder,
+  },
+  biasPillSecondary: {
+    backgroundColor: colors.secondaryMuted,
+    borderColor: 'rgba(56, 189, 248, 0.28)',
+  },
+  biasPillText: {
+    fontSize: 11,
+    fontWeight: '600',
   },
 });

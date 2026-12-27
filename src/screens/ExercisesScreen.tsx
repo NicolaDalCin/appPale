@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -16,7 +16,8 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import {
   Activity,
   ArrowLeftRight,
-  ChevronRight,
+  ChevronDown,
+  Info,
   Plus,
   ScanLine,
   Search,
@@ -26,19 +27,17 @@ import {
 import { getServices } from '../services';
 import {
   analyzeForceCurve,
+  getForceProfileBias,
+  getForceProfileBiasLabel,
   getResistanceTypeLabel,
 } from '../services/biomechanics/biomechanicsEngine';
-import type { ExerciseBaseline } from '../services/analytics/progressionEngine';
 import type { BiomechanicsProfile, Exercise } from '../types/models';
 import {
-  MUSCLE_GROUPS,
-  QUICK_EQUIPMENT_FILTERS,
+  ALL_RAW_MUSCLES,
+  EQUIPMENT_FILTER_CARDS,
   getEquipmentLabelIt,
-  getMuscleGroupMeta,
   getMuscleLabelIt,
-  getPrimaryMuscleGroup,
-  getRawMusclesForGroup,
-  type MuscleGroupId,
+  matchesEquipmentFilter,
 } from '../utils/muscles';
 import { colors, radii, spacing, typography } from '../theme/tokens';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
@@ -46,6 +45,8 @@ import { TactileButton } from '../components/ui/TactileButton';
 import { ChipFilter } from '../components/ui/ChipFilter';
 import { EmptyState } from '../components/ui/EmptyState';
 import { ExerciseThumbnail } from '../components/exercises/ExerciseThumbnail';
+import { EquipmentFilterSheet } from '../components/exercises/EquipmentFilterSheet';
+import { MuscleFilterSheet } from '../components/exercises/MuscleFilterSheet';
 import type { RootStackParamList } from '../navigation/types';
 
 type RootNav = NativeStackNavigationProp<RootStackParamList>;
@@ -56,11 +57,10 @@ export function ExercisesScreen() {
 
   // Library state
   const [query, setQuery] = useState('');
-  const [groupFilter, setGroupFilter] = useState<MuscleGroupId | 'all'>('all');
-  const [equipment, setEquipment] = useState('all');
-  const [exercises, setExercises] = useState<Exercise[]>([]);
-  const [summaryMap, setSummaryMap] = useState<Record<string, ExerciseBaseline>>({});
-  const [totalCount, setTotalCount] = useState(0);
+  const [muscleFilter, setMuscleFilter] = useState<string>('all');
+  const [equipmentFilter, setEquipmentFilter] = useState<string>('all');
+  const [sheetOpen, setSheetOpen] = useState<'none' | 'equipment' | 'muscle'>('none');
+  const [allExercises, setAllExercises] = useState<Exercise[]>([]);
 
   // Biomechanics profiles state
   const [profiles, setProfiles] = useState<BiomechanicsProfile[]>([]);
@@ -68,42 +68,43 @@ export function ExercisesScreen() {
   // Custom exercise modal
   const [createOpen, setCreateOpen] = useState(false);
   const [customName, setCustomName] = useState('');
-  const [customMuscle, setCustomMuscle] = useState('lats');
+  const [customMuscle, setCustomMuscle] = useState('shoulders');
   const [customEquip, setCustomEquip] = useState('machine');
   const [customInstr, setCustomInstr] = useState('');
 
   const loadMeta = useCallback(async () => {
     const svc = getServices();
-    const [cnt, bios, map] = await Promise.all([
-      svc.exercises.count(),
+    const [catalog, bios] = await Promise.all([
+      svc.exercises.search({ limit: 1500 }),
       svc.biomechanics.listProfiles(),
-      svc.workouts.getExerciseSummaryMap(),
     ]);
-    setTotalCount(cnt);
+    setAllExercises(catalog);
     setProfiles(bios);
-    setSummaryMap(map);
   }, []);
-
-  const loadExercises = useCallback(async () => {
-    const list = await getServices().exercises.search({
-      query,
-      muscles: groupFilter === 'all' ? undefined : getRawMusclesForGroup(groupFilter),
-      equipment,
-      limit: 120,
-    });
-    setExercises(list);
-  }, [query, groupFilter, equipment]);
 
   useFocusEffect(
     useCallback(() => {
       loadMeta().catch(() => {});
-      loadExercises().catch(() => {});
-    }, [loadMeta, loadExercises])
+    }, [loadMeta])
   );
 
-  useEffect(() => {
-    loadExercises().catch(() => {});
-  }, [loadExercises]);
+  const filteredExercises = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return allExercises.filter((ex) => {
+      if (!matchesEquipmentFilter(ex.equipment, equipmentFilter)) return false;
+      if (muscleFilter !== 'all') {
+        const primary = (ex.primaryMuscles[0] ?? '').toLowerCase();
+        if (primary !== muscleFilter.toLowerCase()) return false;
+      }
+      if (q.length > 0) {
+        const matchName = ex.name.toLowerCase().includes(q);
+        const matchMuscle = getMuscleLabelIt(ex.primaryMuscles[0]).toLowerCase().includes(q);
+        const matchEquip = getEquipmentLabelIt(ex.equipment).toLowerCase().includes(q);
+        if (!matchName && !matchMuscle && !matchEquip) return false;
+      }
+      return true;
+    });
+  }, [allExercises, query, equipmentFilter, muscleFilter]);
 
   const handleCreateCustom = async () => {
     if (!customName.trim()) {
@@ -115,8 +116,8 @@ export function ExercisesScreen() {
       force: null,
       level: 'intermediate',
       mechanic: 'compound',
-      equipment: customEquip.trim() || 'other',
-      primaryMuscles: [customMuscle.trim() || 'other'],
+      equipment: customEquip.trim() || 'machine',
+      primaryMuscles: [customMuscle.trim() || 'middle back'],
       secondaryMuscles: [],
       instructions: customInstr
         .split('\n')
@@ -129,7 +130,6 @@ export function ExercisesScreen() {
     setCustomName('');
     setCustomInstr('');
     loadMeta();
-    loadExercises();
   };
 
   const handleDeleteProfile = (p: BiomechanicsProfile) => {
@@ -146,7 +146,17 @@ export function ExercisesScreen() {
     ]);
   };
 
-  const hasFilters = groupFilter !== 'all' || equipment !== 'all' || query.trim().length > 0;
+  const equipLabel =
+    equipmentFilter === 'all'
+      ? "Tutta l'attrezzatura"
+      : EQUIPMENT_FILTER_CARDS.find((c) => c.id === equipmentFilter)?.label ??
+        getEquipmentLabelIt(equipmentFilter);
+
+  const muscleLabel =
+    muscleFilter === 'all'
+      ? 'Tutti i muscoli'
+      : ALL_RAW_MUSCLES.find((m) => m.id === muscleFilter)?.label ??
+        getMuscleLabelIt(muscleFilter);
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -171,14 +181,14 @@ export function ExercisesScreen() {
         )}
       </View>
 
-      {/* Switch pulito Libreria / Leve */}
+      {/* Switch pulito Libreria / Biomeccanica */}
       <View style={styles.segment}>
         <Pressable
           onPress={() => setTab('library')}
           style={[styles.segBtn, tab === 'library' && styles.segBtnActive]}
         >
           <Text style={[styles.segText, tab === 'library' && styles.segTextActive]}>
-            Libreria ({totalCount})
+            Libreria
           </Text>
         </Pressable>
         <Pressable
@@ -199,7 +209,7 @@ export function ExercisesScreen() {
               style={styles.searchInput}
               value={query}
               onChangeText={setQuery}
-              placeholder="Cerca panca, row, squat..."
+              placeholder="Cerca esercizio"
               placeholderTextColor={colors.textMuted}
             />
             {query ? (
@@ -209,119 +219,81 @@ export function ExercisesScreen() {
             ) : null}
           </View>
 
-          {/* Filtri distretto muscolare in italiano */}
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.filterRow}
-            style={styles.filterScroll}
-          >
-            <ChipFilter
-              label="Tutti"
-              active={groupFilter === 'all'}
-              onPress={() => setGroupFilter('all')}
-            />
-            {MUSCLE_GROUPS.map((g) => (
-              <ChipFilter
-                key={g.id}
-                label={g.shortLabel}
-                active={groupFilter === g.id}
-                onPress={() => setGroupFilter(g.id)}
-              />
-            ))}
-          </ScrollView>
-
-          {/* Filtri attrezzatura in italiano */}
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.filterRow}
-            style={styles.filterScroll}
-          >
-            {QUICK_EQUIPMENT_FILTERS.map((eq) => (
-              <ChipFilter
-                key={eq.id}
-                label={eq.label}
-                active={equipment === eq.id}
-                onPress={() => setEquipment(eq.id)}
-                tone="secondary"
-              />
-            ))}
-          </ScrollView>
-
-          <View style={styles.countRow}>
-            <Text style={styles.countText}>
-              {exercises.length} risultati{exercises.length >= 120 ? ' (primi 120)' : ''}
-            </Text>
-            {hasFilters ? (
-              <Pressable
-                onPress={() => {
-                  setQuery('');
-                  setGroupFilter('all');
-                  setEquipment('all');
-                }}
-                hitSlop={8}
+          {/* Due soli pulsanti filtro affiancati 50% / 50% */}
+          <View style={styles.filterButtons}>
+            <Pressable
+              onPress={() => setSheetOpen('equipment')}
+              style={[
+                styles.filterBtn,
+                equipmentFilter !== 'all' && styles.filterBtnActive,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.filterBtnText,
+                  equipmentFilter !== 'all' && styles.filterBtnTextActive,
+                ]}
+                numberOfLines={1}
               >
-                <Text style={styles.resetText}>Azzera filtri</Text>
-              </Pressable>
-            ) : null}
+                {equipLabel}
+              </Text>
+              <ChevronDown
+                size={15}
+                color={equipmentFilter !== 'all' ? colors.secondary : colors.textSecondary}
+              />
+            </Pressable>
+            <Pressable
+              onPress={() => setSheetOpen('muscle')}
+              style={[
+                styles.filterBtn,
+                muscleFilter !== 'all' && styles.filterBtnActive,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.filterBtnText,
+                  muscleFilter !== 'all' && styles.filterBtnTextActive,
+                ]}
+                numberOfLines={1}
+              >
+                {muscleLabel}
+              </Text>
+              <ChevronDown
+                size={15}
+                color={muscleFilter !== 'all' ? colors.secondary : colors.textSecondary}
+              />
+            </Pressable>
           </View>
 
-          {/* Lista pulita con foto reale + icona muscolo fallback */}
           <FlatList
-            data={exercises}
+            data={filteredExercises}
             keyExtractor={(item) => item.id}
             contentContainerStyle={styles.listContent}
             ItemSeparatorComponent={() => <View style={styles.separator} />}
-            renderItem={({ item }) => {
-              const baseline = summaryMap[item.id];
-              const groupMeta = getMuscleGroupMeta(getPrimaryMuscleGroup(item));
-              return (
-                <Pressable
-                  onPress={() =>
-                    nav.navigate('ExerciseDetail', { exerciseId: item.id, exercise: item })
-                  }
-                  style={({ pressed }) => [styles.exRow, pressed && styles.exRowPressed]}
-                >
-                  <ExerciseThumbnail exercise={item} size={50} shape="circle" />
-                  <View style={styles.exInfo}>
-                    <Text style={styles.exName} numberOfLines={2}>
-                      {item.name}
-                    </Text>
-                    <View style={styles.exMetaRow}>
-                      <Text style={[styles.muscleTag, { color: groupMeta.color }]}>
-                        {getMuscleLabelIt(item.primaryMuscles[0])}
-                      </Text>
-                      <Text style={styles.dotSep}>·</Text>
-                      <Text style={styles.exMeta}>
-                        {getEquipmentLabelIt(item.equipment)}
-                      </Text>
-                      {item.isCustom ? (
-                        <>
-                          <Text style={styles.dotSep}>·</Text>
-                          <Text style={styles.customTxt}>Personale</Text>
-                        </>
-                      ) : null}
-                    </View>
-                  </View>
-
-                  <View style={styles.exRight}>
-                    {baseline?.bestE1RM ? (
-                      <View style={styles.prPill}>
-                        <Text style={styles.prPillVal}>{baseline.bestE1RM}</Text>
-                        <Text style={styles.prPillLbl}>1RM</Text>
-                      </View>
-                    ) : null}
-                    <ChevronRight size={18} color={colors.textMuted} />
-                  </View>
-                </Pressable>
-              );
-            }}
+            renderItem={({ item }) => (
+              <Pressable
+                onPress={() =>
+                  nav.navigate('ExerciseDetail', { exerciseId: item.id, exercise: item })
+                }
+                style={({ pressed }) => [styles.exRow, pressed && styles.exRowPressed]}
+              >
+                <ExerciseThumbnail exercise={item} size={46} shape="circle" />
+                <View style={styles.exInfo}>
+                  <Text style={styles.exName} numberOfLines={1}>
+                    {item.name}
+                  </Text>
+                  <Text style={styles.exMuscle} numberOfLines={1}>
+                    {getMuscleLabelIt(item.primaryMuscles[0])}
+                  </Text>
+                </View>
+                <Info size={19} color={colors.textSecondary} />
+              </Pressable>
+            )}
             ListEmptyComponent={
               <EmptyState
                 icon={<Search size={20} color={colors.textSecondary} />}
                 title="Nessun esercizio trovato"
-                description="Prova un altro distretto o crea un esercizio personalizzato."
+                description="Prova un altro filtro o crea un esercizio personalizzato."
                 actionLabel="Crea esercizio"
                 onAction={() => setCreateOpen(true)}
               />
@@ -347,6 +319,7 @@ export function ExercisesScreen() {
 
           {profiles.map((p) => {
             const norm = analyzeForceCurve(p, 10, { includeTare: false });
+            const biasLabel = getForceProfileBiasLabel(getForceProfileBias(norm));
             return (
               <Pressable
                 key={p.id}
@@ -367,6 +340,10 @@ export function ExercisesScreen() {
                     >
                       <Trash2 size={15} color={colors.danger} />
                     </Pressable>
+                  </View>
+
+                  <View style={styles.biasBadge}>
+                    <Text style={styles.biasBadgeTxt}>{biasLabel}</Text>
                   </View>
 
                   <View style={styles.bioMetricsRow}>
@@ -401,6 +378,24 @@ export function ExercisesScreen() {
         </ScrollView>
       )}
 
+      <EquipmentFilterSheet
+        visible={sheetOpen === 'equipment'}
+        selectedId={equipmentFilter}
+        resultCount={filteredExercises.length}
+        onSelect={(id) => setEquipmentFilter(id)}
+        onClear={() => setEquipmentFilter('all')}
+        onClose={() => setSheetOpen('none')}
+      />
+
+      <MuscleFilterSheet
+        visible={sheetOpen === 'muscle'}
+        selectedMuscle={muscleFilter}
+        resultCount={filteredExercises.length}
+        onSelect={(id) => setMuscleFilter(id)}
+        onClear={() => setMuscleFilter('all')}
+        onClose={() => setSheetOpen('none')}
+      />
+
       {/* Modal creazione esercizio custom */}
       <Modal visible={createOpen} animationType="slide" onRequestClose={() => setCreateOpen(false)}>
         <SafeAreaView style={styles.modalSafe}>
@@ -423,21 +418,21 @@ export function ExercisesScreen() {
             </View>
             <View style={styles.field}>
               <Text style={styles.fieldLabel}>Muscolo principale</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: spacing.sm }}>
-                {MUSCLE_GROUPS.map((g) => (
+              <View style={styles.wrapChips}>
+                {ALL_RAW_MUSCLES.map((m) => (
                   <ChipFilter
-                    key={g.id}
-                    label={g.shortLabel}
-                    active={customMuscle === g.rawMuscles[0]}
-                    onPress={() => setCustomMuscle(g.rawMuscles[0])}
+                    key={m.id}
+                    label={m.label}
+                    active={customMuscle === m.id}
+                    onPress={() => setCustomMuscle(m.id)}
                   />
                 ))}
-              </ScrollView>
+              </View>
             </View>
             <View style={styles.field}>
               <Text style={styles.fieldLabel}>Attrezzatura</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: spacing.sm }}>
-                {QUICK_EQUIPMENT_FILTERS.filter((e) => e.id !== 'all').map((eq) => (
+              <View style={styles.wrapChips}>
+                {EQUIPMENT_FILTER_CARDS.map((eq) => (
                   <ChipFilter
                     key={eq.id}
                     label={eq.label}
@@ -446,7 +441,7 @@ export function ExercisesScreen() {
                     tone="secondary"
                   />
                 ))}
-              </ScrollView>
+              </View>
             </View>
             <View style={styles.field}>
               <Text style={styles.fieldLabel}>Note o istruzioni (una per riga)</Text>
@@ -532,45 +527,45 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: spacing.sm,
     marginHorizontal: spacing.lg,
-    marginBottom: spacing.sm,
     paddingHorizontal: spacing.md,
     minHeight: 46,
     borderRadius: radii.control,
     backgroundColor: colors.surface1,
-    borderWidth: 1,
-    borderColor: colors.border,
   },
   searchInput: {
     flex: 1,
     color: colors.textPrimary,
     fontSize: 15,
   },
-  filterScroll: {
-    maxHeight: 42,
-    flexGrow: 0,
+  filterButtons: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    marginTop: spacing.sm,
     marginBottom: spacing.xs,
   },
-  filterRow: {
-    paddingHorizontal: spacing.lg,
-    gap: spacing.xs + 2,
-    alignItems: 'center',
-  },
-  countRow: {
+  filterBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.xs + 2,
+    justifyContent: 'center',
+    gap: 6,
+    minHeight: 42,
+    borderRadius: radii.control,
+    backgroundColor: colors.surface2,
+    paddingHorizontal: spacing.sm,
   },
-  countText: {
-    fontSize: 12,
-    color: colors.textMuted,
-    fontVariant: ['tabular-nums'],
+  filterBtnActive: {
+    backgroundColor: colors.secondaryMuted,
   },
-  resetText: {
-    fontSize: 12,
-    color: colors.accent,
+  filterBtnText: {
+    fontSize: 13,
     fontWeight: '600',
+    color: colors.textPrimary,
+    flexShrink: 1,
+  },
+  filterBtnTextActive: {
+    color: colors.secondary,
   },
   listContent: {
     paddingHorizontal: spacing.lg,
@@ -579,73 +574,30 @@ const styles = StyleSheet.create({
   separator: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: colors.border,
-    marginLeft: 70,
+    marginLeft: 62,
   },
   exRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: spacing.md,
+    paddingVertical: spacing.sm + 4,
     gap: spacing.md,
-    minHeight: 74,
+    minHeight: 66,
   },
   exRowPressed: {
     opacity: 0.72,
   },
   exInfo: {
     flex: 1,
-    gap: 4,
+    gap: 2,
   },
   exName: {
     fontSize: 15,
-    lineHeight: 20,
-    fontWeight: '600',
-    color: colors.textPrimary,
-  },
-  exMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 5,
-  },
-  muscleTag: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  dotSep: {
-    fontSize: 12,
-    color: colors.textMuted,
-  },
-  exMeta: {
-    fontSize: 12,
-    color: colors.textSecondary,
-  },
-  customTxt: {
-    fontSize: 12,
-    color: colors.accent,
-    fontWeight: '500',
-  },
-  exRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
-  },
-  prPill: {
-    alignItems: 'flex-end',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: radii.sm,
-    backgroundColor: colors.surface1,
-  },
-  prPillVal: {
-    fontSize: 13,
     fontWeight: '700',
     color: colors.textPrimary,
-    fontVariant: ['tabular-nums'],
   },
-  prPillLbl: {
-    fontSize: 9,
-    fontWeight: '600',
-    color: colors.textMuted,
+  exMuscle: {
+    fontSize: 13,
+    color: colors.textSecondary,
   },
   bioContent: {
     padding: spacing.lg,
@@ -657,7 +609,7 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   bioCard: {
-    gap: spacing.md,
+    gap: spacing.sm + 2,
   },
   bioTop: {
     flexDirection: 'row',
@@ -670,6 +622,18 @@ const styles = StyleSheet.create({
   bioSub: {
     fontSize: 13,
     color: colors.textSecondary,
+  },
+  biasBadge: {
+    alignSelf: 'flex-start',
+    backgroundColor: colors.secondaryMuted,
+    borderRadius: radii.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  biasBadgeTxt: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.secondary,
   },
   delBtn: {
     width: 36,
@@ -734,5 +698,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     minHeight: 48,
     fontSize: 15,
+  },
+  wrapChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs + 2,
   },
 });

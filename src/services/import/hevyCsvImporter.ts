@@ -1,5 +1,7 @@
 import type { Exercise, WorkoutSession, WorkoutSet } from '../../types/models';
 import { createId } from '../../utils/id';
+import { inferMuscleAndEquipmentFromName } from '../../utils/muscles';
+import { classifyMovementPattern } from '../../utils/movementPattern';
 
 export interface HevyImportSummary {
   workoutsImported: number;
@@ -27,23 +29,57 @@ export interface ParsedHevyWorkout {
   }>;
 }
 
+// Mesi inglesi + italiani (abbreviati e interi)
 const MONTH_MAP: Record<string, number> = {
   jan: 0,
+  january: 0,
+  gen: 0,
+  gennaio: 0,
   feb: 1,
+  february: 1,
+  febbraio: 1,
   mar: 2,
+  march: 2,
+  marzo: 2,
   apr: 3,
+  april: 3,
+  aprile: 3,
   may: 4,
+  mag: 4,
+  maggio: 4,
   jun: 5,
+  june: 5,
+  giu: 5,
+  giugno: 5,
   jul: 6,
+  july: 6,
+  lug: 6,
+  luglio: 6,
   aug: 7,
+  august: 7,
+  ago: 7,
+  agosto: 7,
   sep: 8,
+  sept: 8,
+  september: 8,
+  set: 8,
+  settembre: 8,
   oct: 9,
+  october: 9,
+  ott: 9,
+  ottobre: 9,
   nov: 10,
+  november: 10,
+  novembre: 10,
   dec: 11,
+  december: 11,
+  dic: 11,
+  dicembre: 11,
 };
 
 /**
  * Parser CSV RFC-4180 robusto (gestisce BOM UTF-8, campi quotati con virgole, "" e CRLF/LF).
+ * Preserva intatte tutte le emoji UTF-8.
  */
 export function parseCsvRows(csvText: string): string[][] {
   const cleaned = csvText.replace(/^\uFEFF/, '');
@@ -94,30 +130,126 @@ export function parseCsvRows(csvText: string): string[][] {
   return rows;
 }
 
+function buildValidLocalDate(
+  year: number,
+  monthIdx: number,
+  day: number,
+  hour: number,
+  min: number,
+  sec = 0
+): Date | null {
+  if (
+    year < 2000 ||
+    year > 2100 ||
+    monthIdx < 0 ||
+    monthIdx > 11 ||
+    day < 1 ||
+    day > 31 ||
+    hour < 0 ||
+    hour > 23 ||
+    min < 0 ||
+    min > 59
+  ) {
+    return null;
+  }
+  const dt = new Date(year, monthIdx, day, hour, min, sec, 0);
+  if (dt.getFullYear() !== year || dt.getMonth() !== monthIdx || dt.getDate() !== day) {
+    return null;
+  }
+  return dt;
+}
+
 /**
- * Parsa date esportate da Hevy, es. "27 Dec 2026, 18:14" oppure ISO.
+ * Parser esplicito date esportate da Hevy (nessun fallback silenzioso a `new Date()`!).
+ * Supporta:
+ * - "28 dic 2025, 18:14" / "14 Jul 2023, 09:30" / "14 ott 2025 09:30:00"
+ * - "Dec 24, 2025, 18:14" / "Jul 14 2023, 09:30"
+ * - "2025-12-28T18:14:00Z" / "2025-12-28 18:14" (ISO 8601)
+ * - "28/12/2025 18:14" / "28-12-2025, 18:14"
  */
 export function parseHevyDate(raw: string): Date | null {
-  const s = (raw ?? '').trim();
+  const s = (raw ?? '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!s) return null;
 
-  // Formato tipico Hevy: "14 Jul 2023, 09:30" o "14 Jul 2023, 09:30:00"
-  const m = /^(\d{1,2})\s+([A-Za-z]{3})[a-z]*\s+(\d{4}),?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(s);
-  if (m) {
-    const day = Number(m[1]);
-    const month = MONTH_MAP[m[2].toLowerCase()];
-    const year = Number(m[3]);
-    const hour = Number(m[4]);
-    const min = Number(m[5]);
-    const sec = m[6] ? Number(m[6]) : 0;
+  // 1) DD MMM YYYY, HH:mm(:ss)?  (es. "28 dic 2025, 18:14", "14 Jul 2023, 09:30", "1 ott 2025, 17:45")
+  const dmyText =
+    /^(\d{1,2})\s+([A-Za-zÀ-ÿ]+)\.?\s+(\d{4}),?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(s);
+  if (dmyText) {
+    const day = Number(dmyText[1]);
+    const monthKey = dmyText[2].toLowerCase().replace(/\.$/, '');
+    const month = MONTH_MAP[monthKey] ?? MONTH_MAP[monthKey.slice(0, 3)];
+    const year = Number(dmyText[3]);
+    const hour = Number(dmyText[4]);
+    const min = Number(dmyText[5]);
+    const sec = dmyText[6] ? Number(dmyText[6]) : 0;
     if (month !== undefined) {
-      const dt = new Date(year, month, day, hour, min, sec, 0);
-      if (!Number.isNaN(dt.getTime())) return dt;
+      return buildValidLocalDate(year, month, day, hour, min, sec);
     }
   }
 
-  const parsed = new Date(s);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
+  // 2) MMM DD, YYYY, HH:mm(:ss)?  (es. "Dec 24, 2025, 18:14")
+  const mdyText =
+    /^([A-Za-zÀ-ÿ]+)\.?\s+(\d{1,2}),?\s+(\d{4}),?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(s);
+  if (mdyText) {
+    const monthKey = mdyText[1].toLowerCase().replace(/\.$/, '');
+    const month = MONTH_MAP[monthKey] ?? MONTH_MAP[monthKey.slice(0, 3)];
+    const day = Number(mdyText[2]);
+    const year = Number(mdyText[3]);
+    const hour = Number(mdyText[4]);
+    const min = Number(mdyText[5]);
+    const sec = mdyText[6] ? Number(mdyText[6]) : 0;
+    if (month !== undefined) {
+      return buildValidLocalDate(year, month, day, hour, min, sec);
+    }
+  }
+
+  // 3) ISO 8601 "YYYY-MM-DD[T ]HH:mm(:ss)?"
+  const iso =
+    /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(s);
+  if (iso) {
+    // Se ha timezone esplicito (Z o +01:00) usa Date.parse, altrimenti costruisci data locale
+    if (/[zZ]|[+-]\d{2}:\d{2}$/.test(s)) {
+      const parsed = new Date(s);
+      return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
+    return buildValidLocalDate(
+      Number(iso[1]),
+      Number(iso[2]) - 1,
+      Number(iso[3]),
+      iso[4] ? Number(iso[4]) : 12,
+      iso[5] ? Number(iso[5]) : 0,
+      iso[6] ? Number(iso[6]) : 0
+    );
+  }
+
+  // 4) DD/MM/YYYY HH:mm oppure DD-MM-YYYY, HH:mm
+  const dmyNum =
+    /^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/.exec(s);
+  if (dmyNum) {
+    return buildValidLocalDate(
+      Number(dmyNum[3]),
+      Number(dmyNum[2]) - 1,
+      Number(dmyNum[1]),
+      dmyNum[4] ? Number(dmyNum[4]) : 12,
+      dmyNum[5] ? Number(dmyNum[5]) : 0,
+      dmyNum[6] ? Number(dmyNum[6]) : 0
+    );
+  }
+
+  // 5) Solo data "DD MMM YYYY" senza orario
+  const dmyNoTime = /^(\d{1,2})\s+([A-Za-zÀ-ÿ]+)\.?\s+(\d{4})$/.exec(s);
+  if (dmyNoTime) {
+    const monthKey = dmyNoTime[2].toLowerCase().replace(/\.$/, '');
+    const month = MONTH_MAP[monthKey] ?? MONTH_MAP[monthKey.slice(0, 3)];
+    if (month !== undefined) {
+      return buildValidLocalDate(Number(dmyNoTime[3]), month, Number(dmyNoTime[1]), 12, 0, 0);
+    }
+  }
+
+  return null;
 }
 
 function toNumber(raw: string | undefined, fallback = 0): number {
@@ -128,6 +260,7 @@ function toNumber(raw: string | undefined, fallback = 0): number {
 
 /**
  * Parsa il CSV esportato da Hevy e raggruppa le righe per allenamento (`title` + `start_time`).
+ * Non usa mai fallback silenzioso a `new Date()`.
  */
 export function parseHevyCsv(csvText: string): ParsedHevyWorkout[] {
   const rows = parseCsvRows(csvText);
@@ -191,8 +324,20 @@ export function parseHevyCsv(csvText: string): ParsedHevyWorkout[] {
   const workouts: ParsedHevyWorkout[] = [];
 
   for (const g of groups.values()) {
-    const startDt = parseHevyDate(g.startRaw) ?? new Date();
-    const endDt = parseHevyDate(g.endRaw) ?? new Date(startDt.getTime() + 45 * 60 * 1000);
+    const startDt = parseHevyDate(g.startRaw);
+    if (!startDt) {
+      throw new Error(
+        `Data start_time non riconosciuta per "${g.title}": "${g.startRaw}". Verifica il formato del CSV Hevy.`
+      );
+    }
+
+    const parsedEnd = g.endRaw ? parseHevyDate(g.endRaw) : null;
+    const fallbackDurationMin = Math.max(15, g.rows.length * 3);
+    const endDt =
+      parsedEnd && parsedEnd.getTime() > startDt.getTime()
+        ? parsedEnd
+        : new Date(startDt.getTime() + fallbackDurationMin * 60 * 1000);
+
     const durationSec = Math.max(60, Math.round((endDt.getTime() - startDt.getTime()) / 1000));
     const totalVolumeKg = Math.round(
       g.rows.reduce((acc, row) => acc + row.weightKg * row.reps, 0)
@@ -221,32 +366,12 @@ export function parseHevyCsv(csvText: string): ParsedHevyWorkout[] {
 function normalizeNameForMatch(raw: string): string {
   return raw
     .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .replace(/\([^)]*\)/g, ' ')
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-}
-
-function inferMuscleAndEquip(title: string): { muscle: string; equipment: string } {
-  const n = title.toLowerCase();
-  let equipment = 'other';
-  if (n.includes('barbell')) equipment = 'barbell';
-  else if (n.includes('dumbbell')) equipment = 'dumbbell';
-  else if (n.includes('cable')) equipment = 'cable';
-  else if (n.includes('machine') || n.includes('smith') || n.includes('multipower')) equipment = 'machine';
-  else if (n.includes('bodyweight') || n.includes('pull up') || n.includes('push up')) equipment = 'body only';
-
-  let muscle = 'other';
-  if (/bench|panca|chest|pec|fly|croci|push-?up/.test(n)) muscle = 'chest';
-  else if (/lat|pull-?up|trazion|row|remat|pulley|t-bar/.test(n)) muscle = 'lats';
-  else if (/squat|leg press|hack|quad|leg ext/.test(n)) muscle = 'quadriceps';
-  else if (/deadlift|stacc|rdl|romanian|hip thrust|leg curl|glute|hamstring/.test(n)) muscle = 'hamstrings';
-  else if (/shoulder|spall|overhead|military|lateral|alzate|arnold|face pull/.test(n)) muscle = 'shoulders';
-  else if (/bicep|curl/.test(n)) muscle = 'biceps';
-  else if (/tricep|pushdown|skull|french|dip/.test(n)) muscle = 'triceps';
-  else if (/calv|polpacc/.test(n)) muscle = 'calves';
-  else if (/ab|crunch|plank|addom/.test(n)) muscle = 'abdominals';
-  return { muscle, equipment };
 }
 
 export function findMatchingExercise(title: string, catalog: Exercise[]): Exercise | null {
@@ -284,7 +409,7 @@ export function findMatchingExercise(title: string, catalog: Exercise[]): Exerci
     }
   }
 
-  return bestScore >= 0.72 ? best : null;
+  return bestScore >= 0.78 ? best : null;
 }
 
 export async function importHevyCsvToDatabase(
@@ -323,18 +448,25 @@ export async function importHevyCsvToDatabase(
           ex = matched;
           exercisesMatched += 1;
         } else {
-          const inferred = inferMuscleAndEquip(row.exerciseTitle);
+          const inferred = inferMuscleAndEquipmentFromName(row.exerciseTitle);
+          const pattern = classifyMovementPattern({
+            name: row.exerciseTitle,
+            primaryMuscles: [inferred.muscle],
+            mechanic: null,
+            force: null,
+          });
           ex = await deps.createCustomExercise({
             name: row.exerciseTitle,
             force: null,
             level: 'intermediate',
-            mechanic: 'compound',
+            mechanic: pattern.startsWith('isolation_') || pattern === 'chest_isolation' ? 'isolation' : 'compound',
             equipment: inferred.equipment,
             primaryMuscles: [inferred.muscle],
-            secondaryMuscles: [],
+            secondaryMuscles: inferred.secondary,
             instructions: [],
             category: 'strength',
             images: [],
+            movementPattern: pattern,
           });
           catalog.push(ex);
           exercisesCreated += 1;
@@ -357,7 +489,7 @@ export async function importHevyCsvToDatabase(
         isFailure: row.setType === 'failure',
         completed: true,
         restSeconds: 90,
-        completedAt: w.finishedAt,
+        completedAt: w.startedAt,
       });
     }
 

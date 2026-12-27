@@ -1,5 +1,6 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import type { Exercise, ExerciseFilter } from '../../../types/models';
+import type { MovementPattern } from '../../../utils/movementPattern';
 import { createId } from '../../../utils/id';
 import type { ExerciseRepository } from '../types';
 
@@ -16,6 +17,7 @@ interface ExerciseRow {
   category: string;
   images: string;
   is_custom: number;
+  movement_pattern: string | null;
 }
 
 function mapRow(row: ExerciseRow): Exercise {
@@ -32,6 +34,7 @@ function mapRow(row: ExerciseRow): Exercise {
     category: row.category,
     images: safeParseArray(row.images),
     isCustom: row.is_custom === 1,
+    movementPattern: (row.movement_pattern as MovementPattern) ?? undefined,
   };
 }
 
@@ -116,11 +119,11 @@ export class SqliteExerciseRepository implements ExerciseRepository {
 
   async createCustom(input: Omit<Exercise, 'id' | 'isCustom'>): Promise<Exercise> {
     const id = createId('ex_custom');
-    const primaryMuscle = input.primaryMuscles[0] ?? 'other';
+    const primaryMuscle = input.primaryMuscles[0] ?? 'middle back';
     await this.db.runAsync(
       `INSERT INTO exercises
-        (id, name, force, level, mechanic, equipment, primary_muscle, primary_muscles, secondary_muscles, instructions, category, images, is_custom)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        (id, name, force, level, mechanic, equipment, primary_muscle, primary_muscles, secondary_muscles, instructions, category, images, is_custom, movement_pattern)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
       [
         id,
         input.name.trim(),
@@ -134,6 +137,7 @@ export class SqliteExerciseRepository implements ExerciseRepository {
         JSON.stringify(input.instructions),
         input.category,
         JSON.stringify(input.images),
+        input.movementPattern ?? null,
       ]
     );
     return {
@@ -141,6 +145,49 @@ export class SqliteExerciseRepository implements ExerciseRepository {
       id,
       isCustom: true,
     };
+  }
+
+  async updateCustom(
+    id: string,
+    patch: Partial<
+      Pick<
+        Exercise,
+        'name' | 'primaryMuscles' | 'secondaryMuscles' | 'equipment' | 'movementPattern' | 'instructions'
+      >
+    >
+  ): Promise<Exercise> {
+    const existing = await this.getById(id);
+    if (!existing) throw new Error('Esercizio non trovato.');
+    const updated: Exercise = {
+      ...existing,
+      name: patch.name?.trim() || existing.name,
+      primaryMuscles: patch.primaryMuscles?.length ? patch.primaryMuscles : existing.primaryMuscles,
+      secondaryMuscles: patch.secondaryMuscles ?? existing.secondaryMuscles,
+      equipment: patch.equipment !== undefined ? patch.equipment : existing.equipment,
+      movementPattern: patch.movementPattern ?? existing.movementPattern,
+      instructions: patch.instructions ?? existing.instructions,
+    };
+    await this.db.runAsync(
+      `UPDATE exercises
+       SET name = ?, primary_muscle = ?, primary_muscles = ?, secondary_muscles = ?, equipment = ?, movement_pattern = ?, instructions = ?
+       WHERE id = ?`,
+      [
+        updated.name,
+        updated.primaryMuscles[0] ?? 'middle back',
+        JSON.stringify(updated.primaryMuscles),
+        JSON.stringify(updated.secondaryMuscles),
+        updated.equipment,
+        updated.movementPattern ?? null,
+        JSON.stringify(updated.instructions),
+        id,
+      ]
+    );
+    // Allinea anche il nome nei set storici collegati
+    await this.db.runAsync('UPDATE workout_sets SET exercise_name = ? WHERE exercise_id = ?', [
+      updated.name,
+      id,
+    ]);
+    return updated;
   }
 
   async deleteCustom(id: string): Promise<void> {

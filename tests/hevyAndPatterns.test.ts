@@ -2,8 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   areExercisesBiomechanicallyComparable,
+  buildDefaultProfileForExercise,
   classifyMovementPattern,
 } from '../src/utils/movementPattern.ts';
+import {
+  analyzeForceCurve,
+  getForceProfileBias,
+} from '../src/services/biomechanics/biomechanicsEngine.ts';
+import { inferMuscleAndEquipmentFromName } from '../src/utils/muscles.ts';
 import {
   computePeriodComparisonStats,
   computeRadarMuscleDistribution,
@@ -244,4 +250,130 @@ test('relative Italian date and human duration formatters work cleanly', () => {
   assert.equal(formatRelativeItalianDate('2026-12-24T10:00:00Z', now), '3 giorni fa');
   assert.equal(formatDurationHuman(74 * 60), '1h 14min');
   assert.equal(formatDurationHuman(42 * 60), '42min');
+});
+
+test('parseHevyDate supports IT and EN months, ISO 8601, rejects invalid dates, preserves emojis', () => {
+  const itDec = parseHevyDate('28 dic 2025, 18:14');
+  assert.ok(itDec != null);
+  assert.equal(itDec.getFullYear(), 2025);
+  assert.equal(itDec.getMonth(), 11);
+  assert.equal(itDec.getDate(), 28);
+
+  const itOct = parseHevyDate('14 ott 2025, 09:00');
+  assert.ok(itOct != null);
+  assert.equal(itOct.getFullYear(), 2025);
+  assert.equal(itOct.getMonth(), 9);
+  assert.equal(itOct.getDate(), 14);
+
+  const enMay = parseHevyDate('24 May 2025, 19:00');
+  assert.ok(enMay != null);
+  assert.equal(enMay.getFullYear(), 2025);
+  assert.equal(enMay.getMonth(), 4);
+
+  const iso = parseHevyDate('2025-11-02T17:30:00Z');
+  assert.ok(iso != null);
+  assert.equal(iso.getUTCFullYear(), 2025);
+
+  assert.equal(parseHevyDate('not-a-date'), null);
+
+  // Deve lanciare errore su start_time non valido invece di usare new Date()
+  const badCsv = [
+    'title,start_time,end_time,exercise_title,set_index,set_type,weight_kg,reps',
+    '"Bad Session","INVALID_DATE","INVALID_DATE","Bench Press",0,normal,80,8',
+  ].join('\n');
+  assert.throws(() => parseHevyCsv(badCsv));
+
+  // Deve preservare le emoji UTF-8
+  const emojiCsv = [
+    'title,start_time,end_time,exercise_title,set_index,set_type,weight_kg,reps',
+    '"Allenamento serale 🏋️‍♂️🔥","14 ott 2025, 19:10","14 ott 2025, 20:05","Alzate Laterali (Cavo)",0,normal,12,15',
+  ].join('\n');
+  const parsedEmoji = parseHevyCsv(emojiCsv);
+  assert.equal(parsedEmoji.length, 1);
+  assert.equal(parsedEmoji[0].title, 'Allenamento serale 🏋️‍♂️🔥');
+  assert.equal(parsedEmoji[0].startedAt.slice(0, 10), '2025-10-14');
+});
+
+test('inferMuscleAndEquipmentFromName classifies IT/EN exercises accurately and never returns other', () => {
+  const latRaise = inferMuscleAndEquipmentFromName('Alzate Laterali (Cavo)');
+  assert.equal(latRaise.muscle, 'shoulders');
+  assert.equal(latRaise.equipment, 'cable');
+
+  const pulldown = inferMuscleAndEquipmentFromName('Lat Pulldown');
+  assert.equal(pulldown.muscle, 'lats');
+
+  const bayesian = inferMuscleAndEquipmentFromName('Bayesian Cable Curl');
+  assert.equal(bayesian.muscle, 'biceps');
+  assert.equal(bayesian.equipment, 'cable');
+
+  const legCurl = inferMuscleAndEquipmentFromName('Leg Curl');
+  assert.equal(legCurl.muscle, 'hamstrings');
+
+  const unknown = inferMuscleAndEquipmentFromName('Esercizio Misterioso XYZ');
+  assert.notEqual(unknown.muscle, 'other');
+});
+
+test('computeRadarMuscleDistribution handles rangeDays=null and falls back to exerciseName', () => {
+  const sets: HistoricalSetEntry[] = [
+    {
+      setId: 's1',
+      sessionId: 'sess_old',
+      sessionName: 'Spalle',
+      sessionDate: '2024-05-10T18:00:00Z',
+      exerciseId: 'missing_from_lookup',
+      exerciseName: 'Alzate Laterali (Cavo)',
+      setNumber: 1,
+      weightKg: 10,
+      reps: 15,
+      rpe: 8,
+      isFailure: false,
+    },
+  ];
+  const radarAll = computeRadarMuscleDistribution(sets, new Map(), null);
+  const shoulders = radarAll.find((r) => r.axis === 'shoulders')!;
+  assert.equal(shoulders.currentSets, 1);
+});
+
+test('bicep curl variants have distinct biomechanical force curves and profile bias', () => {
+  const mk = (id: string, name: string, equipment: string) => ({
+    id,
+    name,
+    force: 'pull',
+    level: 'intermediate',
+    mechanic: 'isolation',
+    equipment,
+    primaryMuscles: ['biceps'],
+    secondaryMuscles: ['forearms'],
+    instructions: [],
+    category: 'strength',
+    images: [],
+    isCustom: false,
+  });
+
+  const preacher = analyzeForceCurve(
+    buildDefaultProfileForExercise(mk('p', 'Preacher Curl', 'barbell')),
+    10
+  );
+  const standing = analyzeForceCurve(
+    buildDefaultProfileForExercise(mk('s', 'Barbell Curl', 'barbell')),
+    10
+  );
+  const spider = analyzeForceCurve(
+    buildDefaultProfileForExercise(mk('sp', 'Spider Curl', 'dumbbell')),
+    10
+  );
+  const bayesian = analyzeForceCurve(
+    buildDefaultProfileForExercise(mk('b', 'Bayesian Cable Curl', 'cable')),
+    10
+  );
+
+  assert.equal(getForceProfileBias(preacher), 'lengthened');
+  assert.equal(getForceProfileBias(standing), 'mid_range');
+  assert.equal(getForceProfileBias(spider), 'shortened');
+  assert.ok(
+    ['lengthened', 'constant'].includes(getForceProfileBias(bayesian)),
+    `Unexpected Bayesian bias: ${getForceProfileBias(bayesian)}`
+  );
+  assert.notEqual(preacher.peakProgressPct, standing.peakProgressPct);
+  assert.notEqual(spider.peakProgressPct, preacher.peakProgressPct);
 });

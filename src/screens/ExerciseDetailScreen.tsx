@@ -2,36 +2,56 @@ import React, { useCallback, useMemo, useState } from 'react';
 import {
   Alert,
   Image,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
-import { Activity, Flame, History, Trash2, Trophy } from 'lucide-react-native';
+import {
+  Activity,
+  Flame,
+  History,
+  Pencil,
+  Plus,
+  Trash2,
+  Trophy,
+  X,
+} from 'lucide-react-native';
 import { getServices } from '../services';
 import {
   computeExerciseAnalytics,
   estimateE1RM,
   type ExerciseAnalytics,
+  type ExerciseSessionLog,
 } from '../services/analytics/progressionEngine';
 import { EXERCISE_IMAGE_BASE_URL, type Exercise } from '../types/models';
 import {
+  ALL_RAW_MUSCLES,
+  EQUIPMENT_FILTER_CARDS,
   getEquipmentLabelIt,
   getLevelLabelIt,
   getMuscleGroupMeta,
   getMuscleLabelIt,
   getPrimaryMuscleGroup,
 } from '../utils/muscles';
+import {
+  classifyMovementPattern,
+  getMovementPatternLabelIt,
+  type MovementPattern,
+} from '../utils/movementPattern';
 import { formatItalianDate, formatShortDate } from '../utils/exifDate';
 import { colors, radii, spacing, typography } from '../theme/tokens';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { TactileButton } from '../components/ui/TactileButton';
 import { EmptyState } from '../components/ui/EmptyState';
+import { ChipFilter } from '../components/ui/ChipFilter';
 import { TrendLineChart } from '../components/charts/TrendLineChart';
 import { MuscleIconSvg } from '../components/exercises/ExerciseThumbnail';
 import type { RootStackParamList } from '../navigation/types';
@@ -41,6 +61,45 @@ type NavT = NativeStackNavigationProp<RootStackParamList>;
 
 type ChartMetric = 'e1rm' | 'weight' | 'volume';
 
+interface EditableSetRow {
+  id?: string;
+  weightText: string;
+  repsText: string;
+  rpe: number | null;
+  isFailure: boolean;
+}
+
+const MOVEMENT_PATTERNS: MovementPattern[] = [
+  'horizontal_push',
+  'incline_push',
+  'decline_push',
+  'chest_isolation',
+  'vertical_push',
+  'horizontal_pull',
+  'vertical_pull',
+  'squat',
+  'lunge',
+  'hinge',
+  'leg_extension',
+  'leg_curl',
+  'calf',
+  'isolation_shoulders',
+  'isolation_biceps',
+  'isolation_triceps',
+  'core',
+];
+
+function roundHalf(val: number): number {
+  return Math.round(val * 20) / 20;
+}
+
+function formatScaledWeight(raw: string, factor: number): string {
+  const num = parseFloat(raw.replace(',', '.'));
+  if (!Number.isFinite(num) || num <= 0) return raw;
+  const scaled = roundHalf(num * factor);
+  return Number.isInteger(scaled) ? String(scaled) : String(Math.round(scaled * 100) / 100);
+}
+
 export function ExerciseDetailScreen() {
   const route = useRoute<RouteT>();
   const nav = useNavigation<NavT>();
@@ -48,17 +107,40 @@ export function ExerciseDetailScreen() {
   const [analytics, setAnalytics] = useState<ExerciseAnalytics | null>(null);
   const [activeTab, setActiveTab] = useState<'progress' | 'info'>('progress');
   const [chartMetric, setChartMetric] = useState<ChartMetric>('e1rm');
+  const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const [imgFailed, setImgFailed] = useState<Record<number, boolean>>({});
+
+  // Quick edit session modal
+  const [editingSess, setEditingSess] = useState<ExerciseSessionLog | null>(null);
+  const [editDate, setEditDate] = useState('');
+  const [editTitle, setEditTitle] = useState('');
+  const [editSets, setEditSets] = useState<EditableSetRow[]>([]);
+  const [savingLog, setSavingLog] = useState(false);
+
+  // Edit custom exercise modal
+  const [editExOpen, setEditExOpen] = useState(false);
+  const [exNameDraft, setExNameDraft] = useState('');
+  const [exPrimaryDraft, setExPrimaryDraft] = useState('shoulders');
+  const [exSecondaryDraft, setExSecondaryDraft] = useState<string[]>([]);
+  const [exEquipDraft, setExEquipDraft] = useState('machine');
+  const [exPatternDraft, setExPatternDraft] = useState<MovementPattern>('horizontal_push');
+  const [savingEx, setSavingEx] = useState(false);
 
   const load = useCallback(async () => {
     const svc = getServices();
     const [ex, historySets] = await Promise.all([
-      exercise ? Promise.resolve(exercise) : svc.exercises.getById(route.params.exerciseId),
+      svc.exercises.getById(route.params.exerciseId),
       svc.workouts.getExerciseHistorySets(route.params.exerciseId),
     ]);
     if (ex) setExercise(ex);
-    setAnalytics(computeExerciseAnalytics(route.params.exerciseId, historySets));
-  }, [route.params.exerciseId, exercise]);
+    const nextAnalytics = computeExerciseAnalytics(route.params.exerciseId, historySets);
+    setAnalytics(nextAnalytics);
+    setSelectedIdx((prev) => {
+      if (nextAnalytics.sessionsChronological.length === 0) return null;
+      if (prev == null) return nextAnalytics.sessionsChronological.length - 1;
+      return Math.min(prev, nextAnalytics.sessionsChronological.length - 1);
+    });
+  }, [route.params.exerciseId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -93,6 +175,143 @@ export function ExerciseDetailScreen() {
     };
   }, [analytics, chartMetric]);
 
+  const selectedSession = useMemo(() => {
+    if (!analytics || selectedIdx == null) return null;
+    return analytics.sessionsChronological[selectedIdx] ?? null;
+  }, [analytics, selectedIdx]);
+
+  const openEditSession = (sess: ExerciseSessionLog) => {
+    setEditingSess(sess);
+    setEditDate(sess.dateKey);
+    setEditTitle(sess.sessionName);
+    setEditSets(
+      sess.sets.map((s) => ({
+        id: s.setId,
+        weightText: String(s.weightKg),
+        repsText: String(s.reps),
+        rpe: s.rpe,
+        isFailure: s.isFailure,
+      }))
+    );
+  };
+
+  const scaleAllSets = (factor: number) => {
+    setEditSets((prev) =>
+      prev.map((row) => ({ ...row, weightText: formatScaledWeight(row.weightText, factor) }))
+    );
+  };
+
+  const scaleSingleSet = (index: number, factor: number) => {
+    setEditSets((prev) =>
+      prev.map((row, idx) =>
+        idx === index ? { ...row, weightText: formatScaledWeight(row.weightText, factor) } : row
+      )
+    );
+  };
+
+  const handleSaveSessionEdit = async () => {
+    if (!editingSess) return;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(editDate.trim())) {
+      Alert.alert('Data non valida', 'Usa il formato AAAA-MM-GG.');
+      return;
+    }
+    const parsedSets = editSets
+      .map((s) => ({
+        id: s.id,
+        weightKg: Math.max(0, parseFloat(s.weightText.replace(',', '.')) || 0),
+        reps: Math.max(0, Math.round(parseFloat(s.repsText.replace(',', '.')) || 0)),
+        rpe: s.rpe,
+        isFailure: s.isFailure,
+      }))
+      .filter((s) => s.reps > 0 || s.weightKg > 0);
+
+    if (parsedSets.length === 0) {
+      Alert.alert('Nessuna serie valida', 'Inserisci almeno una serie o elimina la seduta.');
+      return;
+    }
+
+    setSavingLog(true);
+    try {
+      await getServices().workouts.updateExerciseSessionLog(
+        editingSess.sessionId,
+        route.params.exerciseId,
+        {
+          dateKey: editDate.trim(),
+          sessionName: editTitle.trim() || editingSess.sessionName,
+          sets: parsedSets,
+        }
+      );
+      setEditingSess(null);
+      await load();
+    } catch (e) {
+      Alert.alert('Errore', e instanceof Error ? e.message : 'Impossibile salvare la seduta.');
+    } finally {
+      setSavingLog(false);
+    }
+  };
+
+  const handleDeleteSessionExercise = () => {
+    if (!editingSess) return;
+    Alert.alert(
+      'Elimina seduta',
+      `Rimuovere le serie di questo esercizio da "${editingSess.sessionName}"?`,
+      [
+        { text: 'Annulla', style: 'cancel' },
+        {
+          text: 'Elimina',
+          style: 'destructive',
+          onPress: async () => {
+            await getServices().workouts.deleteExerciseFromSession(
+              editingSess.sessionId,
+              route.params.exerciseId
+            );
+            setEditingSess(null);
+            await load();
+          },
+        },
+      ]
+    );
+  };
+
+  const openEditCustomExercise = () => {
+    if (!exercise) return;
+    setExNameDraft(exercise.name);
+    setExPrimaryDraft(
+      exercise.primaryMuscles[0] && exercise.primaryMuscles[0] !== 'other'
+        ? exercise.primaryMuscles[0]
+        : 'shoulders'
+    );
+    setExSecondaryDraft(exercise.secondaryMuscles ?? []);
+    setExEquipDraft(exercise.equipment || 'machine');
+    setExPatternDraft(exercise.movementPattern ?? classifyMovementPattern(exercise));
+    setEditExOpen(true);
+  };
+
+  const handleSaveCustomExercise = async () => {
+    if (!exercise) return;
+    if (!exNameDraft.trim()) {
+      Alert.alert('Nome richiesto', 'Inserisci un nome valido.');
+      return;
+    }
+    setSavingEx(true);
+    try {
+      const updated = await getServices().exercises.updateCustom(exercise.id, {
+        name: exNameDraft.trim(),
+        primaryMuscles: [exPrimaryDraft],
+        secondaryMuscles: exSecondaryDraft.filter((m) => m !== exPrimaryDraft),
+        equipment: exEquipDraft,
+        movementPattern: exPatternDraft,
+      });
+      setExercise(updated);
+      setEditExOpen(false);
+      await load();
+    } catch (e) {
+      Alert.alert('Errore', e instanceof Error ? e.message : 'Impossibile aggiornare esercizio.');
+    } finally {
+      setSavingEx(false);
+    }
+  };
+
   if (!exercise) {
     return (
       <SafeAreaView style={styles.safe}>
@@ -120,6 +339,21 @@ export function ExerciseDetailScreen() {
       },
     ]);
   };
+
+  const selectedMetricVal = selectedSession
+    ? chartMetric === 'e1rm'
+      ? `${selectedSession.bestE1RM} kg`
+      : chartMetric === 'weight'
+        ? `${selectedSession.maxWeightKg} kg`
+        : `${selectedSession.totalVolumeKg.toLocaleString('it-IT')} kg`
+    : '';
+  const selectedAvgVal = selectedSession
+    ? chartMetric === 'e1rm'
+      ? `${selectedSession.movingAvgE1RM} kg`
+      : chartMetric === 'weight'
+        ? `${selectedSession.movingAvgWeightKg} kg`
+        : `${selectedSession.movingAvgVolumeKg.toLocaleString('it-IT')} kg`
+    : '';
 
   return (
     <SafeAreaView style={styles.safe} edges={['bottom']}>
@@ -154,7 +388,19 @@ export function ExerciseDetailScreen() {
 
         {/* Titolo pulito */}
         <View style={styles.titleBlock}>
-          <Text style={styles.title}>{exercise.name}</Text>
+          <View style={styles.titleTopRow}>
+            <Text style={[styles.title, { flex: 1 }]}>{exercise.name}</Text>
+            {exercise.isCustom ? (
+              <Pressable
+                onPress={openEditCustomExercise}
+                style={styles.editIconBtn}
+                hitSlop={8}
+                accessibilityLabel="Modifica esercizio personale"
+              >
+                <Pencil size={17} color={colors.accent} />
+              </Pressable>
+            ) : null}
+          </View>
           <View style={styles.subtitleRow}>
             <View style={[styles.colorDot, { backgroundColor: groupMeta.color }]} />
             <Text style={styles.subtitle}>
@@ -225,7 +471,7 @@ export function ExerciseDetailScreen() {
               </SurfaceCard>
             </View>
 
-            {/* Grafico andamento */}
+            {/* Grafico andamento interattivo */}
             <SurfaceCard style={styles.card}>
               <View style={styles.chartTop}>
                 <Text style={styles.sectionTitle}>Andamento</Text>
@@ -250,15 +496,45 @@ export function ExerciseDetailScreen() {
                 </View>
               </View>
 
+              {selectedSession ? (
+                <View style={styles.tooltipCard}>
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={styles.tooltipDate}>
+                      {formatItalianDate(selectedSession.dateKey)}
+                    </Text>
+                    <View style={styles.tooltipVals}>
+                      <Text style={styles.tooltipVal}>{selectedMetricVal}</Text>
+                      <Text style={styles.tooltipAvg}>Media 3 sed.: {selectedAvgVal}</Text>
+                    </View>
+                  </View>
+                  <Pressable
+                    onPress={() => openEditSession(selectedSession)}
+                    style={styles.tooltipEditBtn}
+                  >
+                    <Pencil size={13} color={colors.accent} />
+                    <Text style={styles.tooltipEditTxt}>Modifica log</Text>
+                  </Pressable>
+                </View>
+              ) : null}
+
               <TrendLineChart
                 points={chartData.primary}
                 secondaryPoints={chartData.secondary.length >= 2 ? chartData.secondary : undefined}
                 primaryLabel={chartData.label}
                 secondaryLabel="Media mobile (3 sed.)"
                 unit={chartData.unit}
-                accentColor={chartMetric === 'e1rm' ? colors.accent : chartMetric === 'weight' ? colors.secondary : colors.warning}
+                accentColor={
+                  chartMetric === 'e1rm'
+                    ? colors.accent
+                    : chartMetric === 'weight'
+                      ? colors.secondary
+                      : colors.warning
+                }
                 secondaryColor={colors.textPrimary}
                 height={186}
+                interactive
+                selectedIndex={selectedIdx}
+                onSelectIndex={setSelectedIdx}
                 emptyLabel="Completa almeno una serie di questo esercizio per vedere il grafico."
               />
             </SurfaceCard>
@@ -279,39 +555,56 @@ export function ExerciseDetailScreen() {
                   description="Quando completi questo esercizio in un allenamento vedrai qui serie, massimali e progressi."
                 />
               ) : (
-                analytics.sessionsRecentFirst.map((sess) => (
-                  <SurfaceCard key={sess.sessionId} style={styles.sessCard}>
-                    <View style={styles.sessTop}>
-                      <View>
-                        <Text style={styles.sessDate}>{formatItalianDate(sess.dateKey)}</Text>
-                        <Text style={styles.sessName}>{sess.sessionName}</Text>
-                      </View>
-                      <View style={styles.sessTotals}>
-                        <Text style={styles.sessE1}>1RM {sess.bestE1RM} kg</Text>
-                        <Text style={styles.sessVol}>{sess.totalVolumeKg.toLocaleString('it-IT')} kg vol.</Text>
-                      </View>
-                    </View>
-                    <View style={styles.setsList}>
-                      {sess.sets.map((s) => (
-                        <View key={s.setId} style={styles.setLine}>
-                          <Text style={styles.setNum}>S{s.setNumber}</Text>
-                          <Text style={styles.setPerf}>
-                            {s.weightKg} kg × {s.reps}
-                          </Text>
-                          <View style={styles.setMetaRight}>
-                            {s.rpe != null ? (
-                              <Text style={styles.setRpe}>RPE {s.rpe}</Text>
-                            ) : null}
-                            {s.isFailure ? <Flame size={12} color={colors.warning} /> : null}
-                            <Text style={styles.setE1}>
-                              {estimateE1RM(s.weightKg, s.reps)} kg
+                analytics.sessionsRecentFirst.map((sess) => {
+                  const isHighlighted = selectedSession?.sessionId === sess.sessionId;
+                  return (
+                    <Pressable
+                      key={sess.sessionId}
+                      onPress={() => openEditSession(sess)}
+                    >
+                      <SurfaceCard
+                        style={[
+                          styles.sessCard,
+                          isHighlighted && styles.sessCardActive,
+                        ]}
+                      >
+                        <View style={styles.sessTop}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.sessDate}>{formatItalianDate(sess.dateKey)}</Text>
+                            <Text style={styles.sessName} numberOfLines={1}>
+                              {sess.sessionName}
+                            </Text>
+                          </View>
+                          <View style={styles.sessTotals}>
+                            <Text style={styles.sessE1}>1RM {sess.bestE1RM} kg</Text>
+                            <Text style={styles.sessVol}>
+                              {sess.totalVolumeKg.toLocaleString('it-IT')} kg vol.
                             </Text>
                           </View>
                         </View>
-                      ))}
-                    </View>
-                  </SurfaceCard>
-                ))
+                        <View style={styles.setsList}>
+                          {sess.sets.map((s) => (
+                            <View key={s.setId} style={styles.setLine}>
+                              <Text style={styles.setNum}>S{s.setNumber}</Text>
+                              <Text style={styles.setPerf}>
+                                {s.weightKg} kg × {s.reps}
+                              </Text>
+                              <View style={styles.setMetaRight}>
+                                {s.rpe != null ? (
+                                  <Text style={styles.setRpe}>RPE {s.rpe}</Text>
+                                ) : null}
+                                {s.isFailure ? <Flame size={12} color={colors.warning} /> : null}
+                                <Text style={styles.setE1}>
+                                  {estimateE1RM(s.weightKg, s.reps)} kg
+                                </Text>
+                              </View>
+                            </View>
+                          ))}
+                        </View>
+                      </SurfaceCard>
+                    </Pressable>
+                  );
+                })
               )}
             </View>
           </View>
@@ -329,9 +622,7 @@ export function ExerciseDetailScreen() {
                 ))}
                 {exercise.secondaryMuscles.map((m) => (
                   <View key={m} style={styles.tag}>
-                    <Text style={styles.tagText}>
-                      {getMuscleLabelIt(m)}
-                    </Text>
+                    <Text style={styles.tagText}>{getMuscleLabelIt(m)}</Text>
                   </View>
                 ))}
               </View>
@@ -366,14 +657,272 @@ export function ExerciseDetailScreen() {
         />
 
         {exercise.isCustom ? (
-          <TactileButton
-            label="Elimina esercizio personale"
-            variant="danger"
-            icon={<Trash2 size={16} color={colors.danger} />}
-            onPress={handleDeleteCustom}
-          />
+          <View style={styles.customActions}>
+            <TactileButton
+              label="Modifica esercizio personale"
+              variant="surface"
+              icon={<Pencil size={16} color={colors.secondary} />}
+              onPress={openEditCustomExercise}
+            />
+            <TactileButton
+              label="Elimina esercizio personale"
+              variant="danger"
+              icon={<Trash2 size={16} color={colors.danger} />}
+              onPress={handleDeleteCustom}
+            />
+          </View>
         ) : null}
       </ScrollView>
+
+      {/* Modale modifica rapida seduta (con ÷ 2 e × 2) */}
+      <Modal
+        visible={editingSess != null}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setEditingSess(null)}
+      >
+        <View style={styles.sheetBackdrop}>
+          <View style={styles.sheetCard}>
+            <View style={styles.sheetHeader}>
+              <Text style={styles.sheetTitle}>Modifica log seduta</Text>
+              <Pressable onPress={() => setEditingSess(null)} hitSlop={8}>
+                <X size={20} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              contentContainerStyle={styles.sheetBody}
+              keyboardShouldPersistTaps="handled"
+            >
+              <View style={styles.twoCol}>
+                <View style={{ width: 128, gap: 4 }}>
+                  <Text style={styles.fieldLbl}>Data</Text>
+                  <TextInput
+                    style={styles.fieldInput}
+                    value={editDate}
+                    onChangeText={setEditDate}
+                    placeholder="2026-12-28"
+                    placeholderTextColor={colors.textMuted}
+                  />
+                </View>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={styles.fieldLbl}>Titolo</Text>
+                  <TextInput
+                    style={styles.fieldInput}
+                    value={editTitle}
+                    onChangeText={setEditTitle}
+                    placeholder="Allenamento"
+                    placeholderTextColor={colors.textMuted}
+                  />
+                </View>
+              </View>
+
+              <View style={styles.scaleBar}>
+                <Text style={styles.scaleLbl}>Correzione rapida pesi:</Text>
+                <View style={styles.scaleBtns}>
+                  <Pressable onPress={() => scaleAllSets(0.5)} style={styles.scaleBtn}>
+                    <Text style={styles.scaleBtnTxt}>÷ 2</Text>
+                  </Pressable>
+                  <Pressable onPress={() => scaleAllSets(2)} style={styles.scaleBtn}>
+                    <Text style={styles.scaleBtnTxt}>× 2</Text>
+                  </Pressable>
+                </View>
+              </View>
+
+              <View style={styles.editSetList}>
+                {editSets.map((row, idx) => (
+                  <View key={`${row.id ?? 'new'}_${idx}`} style={styles.editSetRow}>
+                    <Text style={styles.editSetIdx}>S{idx + 1}</Text>
+                    <TextInput
+                      style={styles.numInput}
+                      keyboardType="decimal-pad"
+                      value={row.weightText}
+                      onChangeText={(v) =>
+                        setEditSets((prev) =>
+                          prev.map((r, i) => (i === idx ? { ...r, weightText: v } : r))
+                        )
+                      }
+                      placeholder="kg"
+                      placeholderTextColor={colors.textMuted}
+                    />
+                    <Text style={styles.xSep}>×</Text>
+                    <TextInput
+                      style={[styles.numInput, { width: 56 }]}
+                      keyboardType="number-pad"
+                      value={row.repsText}
+                      onChangeText={(v) =>
+                        setEditSets((prev) =>
+                          prev.map((r, i) => (i === idx ? { ...r, repsText: v } : r))
+                        )
+                      }
+                      placeholder="rep"
+                      placeholderTextColor={colors.textMuted}
+                    />
+                    <Pressable
+                      onPress={() => scaleSingleSet(idx, 0.5)}
+                      style={styles.miniScaleBtn}
+                    >
+                      <Text style={styles.miniScaleTxt}>÷2</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => scaleSingleSet(idx, 2)}
+                      style={styles.miniScaleBtn}
+                    >
+                      <Text style={styles.miniScaleTxt}>×2</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() =>
+                        setEditSets((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      hitSlop={8}
+                      style={styles.delRowBtn}
+                    >
+                      <Trash2 size={15} color={colors.danger} />
+                    </Pressable>
+                  </View>
+                ))}
+              </View>
+
+              <TactileButton
+                label="Aggiungi serie"
+                variant="surface"
+                compact
+                icon={<Plus size={15} color={colors.textPrimary} />}
+                onPress={() =>
+                  setEditSets((prev) => {
+                    const last = prev[prev.length - 1];
+                    return [
+                      ...prev,
+                      {
+                        weightText: last?.weightText ?? '0',
+                        repsText: last?.repsText ?? '10',
+                        rpe: null,
+                        isFailure: false,
+                      },
+                    ];
+                  })
+                }
+              />
+
+              <View style={styles.sheetFooter}>
+                <TactileButton
+                  label="Salva modifiche"
+                  loading={savingLog}
+                  onPress={handleSaveSessionEdit}
+                />
+                <TactileButton
+                  label="Elimina seduta"
+                  variant="danger"
+                  compact
+                  onPress={handleDeleteSessionExercise}
+                />
+              </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modale modifica esercizio personale */}
+      <Modal
+        visible={editExOpen}
+        animationType="slide"
+        onRequestClose={() => setEditExOpen(false)}
+      >
+        <SafeAreaView style={styles.modalSafe}>
+          <View style={styles.sheetHeader}>
+            <Text style={styles.sheetTitle}>Modifica esercizio</Text>
+            <Pressable onPress={() => setEditExOpen(false)} hitSlop={8}>
+              <X size={20} color={colors.textSecondary} />
+            </Pressable>
+          </View>
+          <ScrollView
+            contentContainerStyle={styles.editExBody}
+            keyboardShouldPersistTaps="handled"
+          >
+            <View style={{ gap: 6 }}>
+              <Text style={styles.fieldLbl}>Nome</Text>
+              <TextInput
+                style={styles.fieldInput}
+                value={exNameDraft}
+                onChangeText={setExNameDraft}
+              />
+            </View>
+
+            <View style={{ gap: 6 }}>
+              <Text style={styles.fieldLbl}>Muscolo primario</Text>
+              <View style={styles.wrapChips}>
+                {ALL_RAW_MUSCLES.map((m) => (
+                  <ChipFilter
+                    key={m.id}
+                    label={m.label}
+                    active={exPrimaryDraft === m.id}
+                    onPress={() => setExPrimaryDraft(m.id)}
+                  />
+                ))}
+              </View>
+            </View>
+
+            <View style={{ gap: 6 }}>
+              <Text style={styles.fieldLbl}>Muscoli secondari</Text>
+              <View style={styles.wrapChips}>
+                {ALL_RAW_MUSCLES.filter((m) => m.id !== exPrimaryDraft).map((m) => {
+                  const active = exSecondaryDraft.includes(m.id);
+                  return (
+                    <ChipFilter
+                      key={m.id}
+                      label={m.label}
+                      active={active}
+                      tone="secondary"
+                      onPress={() =>
+                        setExSecondaryDraft((prev) =>
+                          prev.includes(m.id)
+                            ? prev.filter((x) => x !== m.id)
+                            : [...prev, m.id]
+                        )
+                      }
+                    />
+                  );
+                })}
+              </View>
+            </View>
+
+            <View style={{ gap: 6 }}>
+              <Text style={styles.fieldLbl}>Attrezzatura</Text>
+              <View style={styles.wrapChips}>
+                {EQUIPMENT_FILTER_CARDS.map((eq) => (
+                  <ChipFilter
+                    key={eq.id}
+                    label={eq.label}
+                    active={exEquipDraft === eq.id}
+                    onPress={() => setExEquipDraft(eq.id)}
+                    tone="secondary"
+                  />
+                ))}
+              </View>
+            </View>
+
+            <View style={{ gap: 6 }}>
+              <Text style={styles.fieldLbl}>Pattern motorio</Text>
+              <View style={styles.wrapChips}>
+                {MOVEMENT_PATTERNS.map((pat) => (
+                  <ChipFilter
+                    key={pat}
+                    label={getMovementPatternLabelIt(pat)}
+                    active={exPatternDraft === pat}
+                    onPress={() => setExPatternDraft(pat)}
+                  />
+                ))}
+              </View>
+            </View>
+
+            <TactileButton
+              label="Salva esercizio"
+              loading={savingEx}
+              onPress={handleSaveCustomExercise}
+            />
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -440,6 +989,21 @@ const styles = StyleSheet.create({
   },
   titleBlock: {
     gap: 6,
+  },
+  titleTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  editIconBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: colors.accentMuted,
+    borderWidth: 1,
+    borderColor: colors.accentBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   title: {
     ...typography.title,
@@ -553,6 +1117,55 @@ const styles = StyleSheet.create({
   msTextActive: {
     color: colors.textPrimary,
   },
+  tooltipCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: colors.surface2,
+    borderRadius: radii.inner,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm + 2,
+  },
+  tooltipDate: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    fontWeight: '600',
+  },
+  tooltipVals: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: spacing.sm,
+    flexWrap: 'wrap',
+  },
+  tooltipVal: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: colors.textPrimary,
+    fontVariant: ['tabular-nums'],
+  },
+  tooltipAvg: {
+    fontSize: 12,
+    color: colors.textMuted,
+    fontVariant: ['tabular-nums'],
+  },
+  tooltipEditBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.accentMuted,
+    borderWidth: 1,
+    borderColor: colors.accentBorder,
+    borderRadius: radii.sm,
+    paddingHorizontal: 10,
+    minHeight: 34,
+  },
+  tooltipEditTxt: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.accent,
+  },
   logSection: {
     gap: spacing.sm,
   },
@@ -564,6 +1177,10 @@ const styles = StyleSheet.create({
   },
   sessCard: {
     gap: spacing.sm,
+  },
+  sessCardActive: {
+    borderColor: colors.accent,
+    borderWidth: 1.5,
   },
   sessTop: {
     flexDirection: 'row',
@@ -638,11 +1255,6 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     fontVariant: ['tabular-nums'],
   },
-  subNote: {
-    fontSize: 12,
-    color: colors.textMuted,
-    lineHeight: 18,
-  },
   tagWrap: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -683,7 +1295,163 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     flex: 1,
   },
+  customActions: {
+    gap: spacing.sm,
+  },
   muted: {
     color: colors.textSecondary,
+  },
+  sheetBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.62)',
+    justifyContent: 'flex-end',
+  },
+  sheetCard: {
+    backgroundColor: colors.surface1,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderTopWidth: 1,
+    borderColor: colors.borderStrong,
+    maxHeight: '86%',
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.lg,
+    paddingBottom: spacing.xl,
+  },
+  sheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: spacing.md,
+  },
+  sheetTitle: {
+    ...typography.title,
+    fontSize: 19,
+  },
+  sheetBody: {
+    gap: spacing.md,
+    paddingBottom: spacing.xl,
+  },
+  twoCol: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  fieldLbl: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  fieldInput: {
+    backgroundColor: colors.bg,
+    borderRadius: radii.control,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    color: colors.textPrimary,
+    paddingHorizontal: spacing.md,
+    minHeight: 44,
+    fontSize: 14,
+    fontVariant: ['tabular-nums'],
+  },
+  scaleBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.surface2,
+    borderRadius: radii.control,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  scaleLbl: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  scaleBtns: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+  },
+  scaleBtn: {
+    backgroundColor: colors.secondaryMuted,
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.35)',
+    borderRadius: radii.sm,
+    paddingHorizontal: 12,
+    minHeight: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  scaleBtnTxt: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.secondary,
+    fontVariant: ['tabular-nums'],
+  },
+  editSetList: {
+    gap: spacing.sm,
+  },
+  editSetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  editSetIdx: {
+    width: 24,
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.textMuted,
+    fontVariant: ['tabular-nums'],
+  },
+  numInput: {
+    width: 68,
+    minHeight: 42,
+    backgroundColor: colors.bg,
+    borderRadius: radii.sm,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    color: colors.textPrimary,
+    textAlign: 'center',
+    fontSize: 14,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  xSep: {
+    fontSize: 13,
+    color: colors.textMuted,
+  },
+  miniScaleBtn: {
+    backgroundColor: colors.surface2,
+    borderRadius: radii.sm,
+    paddingHorizontal: 7,
+    minHeight: 34,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  miniScaleTxt: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.secondary,
+    fontVariant: ['tabular-nums'],
+  },
+  delRowBtn: {
+    marginLeft: 'auto',
+    padding: 6,
+  },
+  sheetFooter: {
+    gap: spacing.sm,
+    marginTop: spacing.xs,
+  },
+  modalSafe: {
+    flex: 1,
+    backgroundColor: colors.bg,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.md,
+  },
+  editExBody: {
+    gap: spacing.lg,
+    paddingBottom: spacing.xxxl,
+  },
+  wrapChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs + 2,
   },
 });

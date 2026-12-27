@@ -249,52 +249,260 @@ export function areProfilesComparable(
  */
 export function buildDefaultProfileForExercise(exercise: Exercise): BiomechanicsProfile {
   const pattern = classifyMovementPattern(exercise);
+  const name = exercise.name.toLowerCase();
   const equip = (exercise.equipment ?? '').toLowerCase();
-  const isCable = equip === 'cable';
-  const isMachine = equip === 'machine';
-  const isTbar = /t-bar|tbar/.test(exercise.name.toLowerCase());
+  const isCable = equip === 'cable' || /\b(cavo|cable|pulley)\b/.test(name);
+  const isMachine = equip === 'machine' || /\b(machine|macchina|pec deck|smith|pendulum|hack squat)\b/.test(name);
 
   let resistanceType: BiomechanicsProfile['resistanceType'] = 'free_weight_tbar';
-  let loadArmM = 0.45;
-  let effortArmM = 0.45;
-  let startAngleDeg = -15;
-  let endAngleDeg = 45;
+  let loadArmM = 0.44;
+  let effortArmM = 0.44;
+  let startAngleDeg = -30;
+  let endAngleDeg = 60;
+  let loadOffsetDeg = 0;
   let armTareKg = 0;
   let pulleyRatio: 1 | 2 = 1;
   let camCurveFactor = 0;
 
-  if (isCable) {
+  // --- BICIPITI: differenziazione esplicita per angolo omero/torso e linea cavo ---
+  if (pattern === 'isolation_biceps') {
+    if (name.includes('bayesian') || name.includes('dietro la schiena')) {
+      // Cavo basso dietro la schiena: alta tensione in allungamento, profilo quasi costante
+      resistanceType = 'cable_pulley';
+      startAngleDeg = -28;
+      endAngleDeg = 42;
+      loadOffsetDeg = -18;
+      camCurveFactor = -0.14;
+      pulleyRatio = 1;
+    } else if (name.includes('preacher') || name.includes('scott')) {
+      if (isMachine) {
+        resistanceType = 'variable_cam';
+        startAngleDeg = -10;
+        endAngleDeg = 82;
+        camCurveFactor = -0.22;
+        armTareKg = 4;
+      } else {
+        // Preacher curl libero: avambraccio orizzontale vicino all'estensione -> picco in allungamento, cala quasi a zero in alto
+        resistanceType = 'plate_loaded_lever';
+        loadArmM = 0.34;
+        effortArmM = 0.34;
+        startAngleDeg = 12;
+        endAngleDeg = 92;
+        loadOffsetDeg = -12;
+      }
+    } else if (name.includes('spider')) {
+      // Spider curl: braccio verticale in avanti -> facile in basso, picco in massima chiusura
+      resistanceType = 'plate_loaded_lever';
+      loadArmM = 0.34;
+      effortArmM = 0.34;
+      startAngleDeg = -82;
+      endAngleDeg = -8;
+      loadOffsetDeg = 0;
+    } else if (name.includes('incline') || name.includes('inclinata')) {
+      // Curl su panca inclinata: omero arretrato -> enfasi allungamento/mid-range
+      resistanceType = 'plate_loaded_lever';
+      loadArmM = 0.35;
+      effortArmM = 0.35;
+      startAngleDeg = -35;
+      endAngleDeg = 68;
+      loadOffsetDeg = 12;
+    } else if (isCable) {
+      // Curl / Hammer curl al cavo basso frontale
+      resistanceType = 'cable_pulley';
+      startAngleDeg = -20;
+      endAngleDeg = 55;
+      camCurveFactor = 0.06;
+    } else {
+      // Curl in piedi standard: facile in basso, picco a ~90° (metà ROM)
+      resistanceType = 'plate_loaded_lever';
+      loadArmM = 0.34;
+      effortArmM = 0.34;
+      startAngleDeg = -78;
+      endAngleDeg = 58;
+      loadOffsetDeg = 0;
+    }
+  }
+  // --- TRICIPITI ---
+  else if (pattern === 'isolation_triceps') {
+    if (name.includes('katana') || name.includes('overhead') || name.includes('sopra la testa')) {
+      resistanceType = 'cable_pulley';
+      startAngleDeg = -32;
+      endAngleDeg = 48;
+      camCurveFactor = -0.22;
+      loadOffsetDeg = -10;
+    } else if (name.includes('skull') || name.includes('french')) {
+      resistanceType = 'plate_loaded_lever';
+      loadArmM = 0.34;
+      effortArmM = 0.34;
+      startAngleDeg = 8;
+      endAngleDeg = 82;
+      loadOffsetDeg = -10;
+    } else if (isCable || name.includes('pushdown')) {
+      resistanceType = 'cable_pulley';
+      startAngleDeg = -24;
+      endAngleDeg = 28;
+      camCurveFactor = 0.08;
+    } else {
+      resistanceType = 'free_weight_tbar';
+      startAngleDeg = -15;
+      endAngleDeg = 50;
+    }
+  }
+  // --- SPALLE ---
+  else if (pattern === 'isolation_shoulders') {
+    if (name.includes('lateral') || name.includes('laterali')) {
+      if (isCable) {
+        // Cavo basso laterale: alta tensione già nei primi gradi (lengthened)
+        resistanceType = 'cable_pulley';
+        startAngleDeg = -10;
+        endAngleDeg = 70;
+        camCurveFactor = -0.18;
+      } else if (isMachine) {
+        resistanceType = 'variable_cam';
+        startAngleDeg = -20;
+        endAngleDeg = 60;
+        camCurveFactor = 0.04;
+        armTareKg = 4;
+      } else {
+        // Manubri: facili in basso, picco a 90° (shortened)
+        resistanceType = 'plate_loaded_lever';
+        loadArmM = 0.62;
+        effortArmM = 0.62;
+        startAngleDeg = -82;
+        endAngleDeg = -4;
+        loadOffsetDeg = 0;
+      }
+    } else if (name.includes('rear delt') || name.includes('reverse fly') || name.includes('y-raise')) {
+      resistanceType = isCable ? 'cable_pulley' : 'plate_loaded_lever';
+      startAngleDeg = -40;
+      endAngleDeg = 35;
+      camCurveFactor = isCable ? -0.1 : 0;
+    } else {
+      resistanceType = isCable ? 'cable_pulley' : 'free_weight_tbar';
+      startAngleDeg = -25;
+      endAngleDeg = 35;
+    }
+  }
+  // --- PETTO ---
+  else if (pattern === 'chest_isolation') {
+    if (name.includes('pec deck')) {
+      resistanceType = 'variable_cam';
+      startAngleDeg = -20;
+      endAngleDeg = 55;
+      camCurveFactor = 0.14;
+      armTareKg = 4;
+    } else if (isCable) {
+      resistanceType = 'cable_pulley';
+      startAngleDeg = -24;
+      endAngleDeg = 36;
+      camCurveFactor = name.includes('low-to-high') ? 0.16 : -0.06;
+    } else {
+      // Croci manubri: picco in massimo allungamento
+      resistanceType = 'plate_loaded_lever';
+      startAngleDeg = 0;
+      endAngleDeg = 78;
+    }
+  } else if (pattern === 'horizontal_push' || pattern === 'incline_push' || pattern === 'decline_push') {
+    if (isMachine) {
+      resistanceType = 'variable_cam';
+      loadArmM = 0.44;
+      effortArmM = 0.48;
+      startAngleDeg = -18;
+      endAngleDeg = 52;
+      camCurveFactor = name.includes('converg') ? 0.12 : -0.08;
+      armTareKg = 5;
+    } else {
+      resistanceType = 'free_weight_tbar';
+      loadArmM = 0.44;
+      effortArmM = 0.44;
+      startAngleDeg = -15;
+      endAngleDeg = 38;
+    }
+  }
+  // --- SCHIENA ---
+  else if (pattern === 'vertical_pull') {
+    if (isCable) {
+      resistanceType = 'cable_pulley';
+      pulleyRatio = 2;
+      startAngleDeg = 22;
+      endAngleDeg = -22;
+      camCurveFactor = -0.14;
+    } else if (isMachine) {
+      resistanceType = 'variable_cam';
+      startAngleDeg = -12;
+      endAngleDeg = 58;
+      camCurveFactor = -0.18;
+      armTareKg = 6;
+    } else {
+      resistanceType = 'free_weight_tbar';
+      startAngleDeg = -15;
+      endAngleDeg = 45;
+    }
+  } else if (pattern === 'horizontal_pull') {
+    if (name.includes('t-bar') || name.includes('tbar')) {
+      resistanceType = 'free_weight_tbar';
+      loadArmM = 1.25;
+      effortArmM = 1.48;
+      startAngleDeg = 18;
+      endAngleDeg = 60;
+      armTareKg = 10;
+    } else if (name.includes('iliac')) {
+      resistanceType = 'cable_pulley';
+      startAngleDeg = -20;
+      endAngleDeg = 30;
+      camCurveFactor = -0.15;
+    } else if (isCable) {
+      resistanceType = 'cable_pulley';
+      startAngleDeg = -18;
+      endAngleDeg = 18;
+      camCurveFactor = 0.0;
+    } else if (isMachine) {
+      resistanceType = 'plate_loaded_lever';
+      loadArmM = 0.42;
+      effortArmM = 0.56;
+      startAngleDeg = -22;
+      endAngleDeg = 44;
+      loadOffsetDeg = 18;
+      armTareKg = 6.5;
+    } else {
+      resistanceType = 'free_weight_tbar';
+      startAngleDeg = 12;
+      endAngleDeg = 55;
+    }
+  }
+  // --- GAMBE ---
+  else if (pattern === 'squat') {
+    if (name.includes('pendulum')) {
+      resistanceType = 'variable_cam';
+      startAngleDeg = -10;
+      endAngleDeg = 55;
+      camCurveFactor = -0.12;
+      armTareKg = 15;
+    } else if (name.includes('hack')) {
+      resistanceType = 'plate_loaded_lever';
+      loadArmM = 0.45;
+      effortArmM = 0.62;
+      startAngleDeg = -8;
+      endAngleDeg = 35;
+      loadOffsetDeg = 40;
+      armTareKg = 18;
+    } else {
+      resistanceType = 'free_weight_tbar';
+      loadArmM = 0.48;
+      effortArmM = 0.5;
+      startAngleDeg = -22;
+      endAngleDeg = 40;
+    }
+  } else if (isCable) {
     resistanceType = 'cable_pulley';
-    pulleyRatio = pattern === 'vertical_pull' ? 2 : 1;
     startAngleDeg = -18;
     endAngleDeg = 22;
   } else if (isMachine) {
-    resistanceType = /chest press|leg ext|leg curl|pec/.test(exercise.name.toLowerCase())
-      ? 'variable_cam'
-      : 'plate_loaded_lever';
-    loadArmM = 0.42;
-    effortArmM = 0.54;
+    resistanceType = 'variable_cam';
+    startAngleDeg = -15;
+    endAngleDeg = 52;
+    camCurveFactor = -0.06;
     armTareKg = 5;
-    camCurveFactor = resistanceType === 'variable_cam' ? 0.14 : 0;
-  } else if (isTbar) {
-    resistanceType = 'free_weight_tbar';
-    loadArmM = 1.25;
-    effortArmM = 1.48;
-    startAngleDeg = 18;
-    endAngleDeg = 58;
-    armTareKg = 10;
-  } else if (pattern === 'squat' || pattern === 'hinge') {
-    resistanceType = 'free_weight_tbar';
-    loadArmM = 0.48;
-    effortArmM = 0.5;
-    startAngleDeg = -25;
-    endAngleDeg = 40;
-  } else if (pattern === 'horizontal_push' || pattern === 'incline_push') {
-    resistanceType = 'free_weight_tbar';
-    loadArmM = 0.44;
-    effortArmM = 0.44;
-    startAngleDeg = -10;
-    endAngleDeg = 35;
   }
 
   return {
@@ -309,7 +517,7 @@ export function buildDefaultProfileForExercise(exercise: Exercise): Biomechanics
     effortArmM,
     startAngleDeg,
     endAngleDeg,
-    loadOffsetDeg: resistanceType === 'plate_loaded_lever' ? 14 : 0,
+    loadOffsetDeg,
     armTareKg,
     pulleyRatio,
     camCurveFactor,

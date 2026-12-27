@@ -1,6 +1,20 @@
-import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
-import Svg, { Circle, Defs, Line, LinearGradient, Path, Stop, Text as SvgText } from 'react-native-svg';
+import React, { useMemo, useState } from 'react';
+import {
+  StyleSheet,
+  Text,
+  View,
+  type GestureResponderEvent,
+  type LayoutChangeEvent,
+} from 'react-native';
+import Svg, {
+  Circle,
+  Defs,
+  Line,
+  LinearGradient,
+  Path,
+  Stop,
+  Text as SvgText,
+} from 'react-native-svg';
 import { colors, radii, spacing } from '../../theme/tokens';
 
 export interface TrendPoint {
@@ -18,6 +32,9 @@ interface TrendLineChartProps {
   secondaryColor?: string;
   height?: number;
   emptyLabel?: string;
+  interactive?: boolean;
+  selectedIndex?: number | null;
+  onSelectIndex?: (index: number) => void;
 }
 
 export function TrendLineChart({
@@ -30,14 +47,11 @@ export function TrendLineChart({
   secondaryColor = colors.secondary,
   height = 170,
   emptyLabel = 'Ancora dati insufficienti per il grafico.',
+  interactive = false,
+  selectedIndex = null,
+  onSelectIndex,
 }: TrendLineChartProps) {
-  if (points.length === 0) {
-    return (
-      <View style={[styles.empty, { height }]}>
-        <Text style={styles.emptyText}>{emptyLabel}</Text>
-      </View>
-    );
-  }
+  const [containerWidth, setContainerWidth] = useState(330);
 
   const width = 330;
   const padLeft = 42;
@@ -46,6 +60,43 @@ export function TrendLineChart({
   const padBottom = 26;
   const innerW = width - padLeft - padRight;
   const innerH = height - padTop - padBottom;
+
+  const xFor = (i: number, len: number) =>
+    len <= 1 ? padLeft + innerW / 2 : padLeft + (i / (len - 1)) * innerW;
+
+  const labelIndices = useMemo(() => {
+    const len = points.length;
+    if (len === 0) return new Set<number>();
+    const candidates: number[] = [];
+    if (len <= 5) {
+      for (let i = 0; i < len; i++) candidates.push(i);
+    } else {
+      const step = (len - 1) / 3;
+      candidates.push(0, Math.round(step), Math.round(step * 2), len - 1);
+    }
+    const chosen = new Set<number>();
+    const usedLabels = new Set<string>();
+    for (const idx of candidates) {
+      const lbl = points[idx]?.label ?? '';
+      if (idx === 0 || idx === len - 1 || !usedLabels.has(lbl)) {
+        // Evita duplicati contigui sullo stesso giorno
+        if (idx === len - 1 && chosen.size > 0 && usedLabels.has(lbl)) {
+          continue;
+        }
+        chosen.add(idx);
+        usedLabels.add(lbl);
+      }
+    }
+    return chosen;
+  }, [points]);
+
+  if (points.length === 0) {
+    return (
+      <View style={[styles.empty, { height }]}>
+        <Text style={styles.emptyText}>{emptyLabel}</Text>
+      </View>
+    );
+  }
 
   const allValues = [
     ...points.map((p) => p.value),
@@ -58,12 +109,13 @@ export function TrendLineChart({
   const yMax = maxVal + span * 0.18;
   const ySpan = Math.max(1, yMax - yMin);
 
-  const xFor = (i: number, len: number) =>
-    len <= 1 ? padLeft + innerW / 2 : padLeft + (i / (len - 1)) * innerW;
   const yFor = (val: number) => padTop + innerH - ((val - yMin) / ySpan) * innerH;
 
   const path = points
-    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xFor(i, points.length).toFixed(1)} ${yFor(p.value).toFixed(1)}`)
+    .map(
+      (p, i) =>
+        `${i === 0 ? 'M' : 'L'} ${xFor(i, points.length).toFixed(1)} ${yFor(p.value).toFixed(1)}`
+    )
     .join(' ');
 
   const secPath =
@@ -80,6 +132,32 @@ export function TrendLineChart({
     points.length > 1
       ? `${path} L ${xFor(points.length - 1, points.length).toFixed(1)} ${(padTop + innerH).toFixed(1)} L ${xFor(0, points.length).toFixed(1)} ${(padTop + innerH).toFixed(1)} Z`
       : '';
+
+  const handleLayout = (e: LayoutChangeEvent) => {
+    const w = e.nativeEvent.layout.width;
+    if (w > 0) setContainerWidth(w);
+  };
+
+  const selectFromEvent = (e: GestureResponderEvent) => {
+    if (!interactive || !onSelectIndex || points.length === 0) return;
+    if (points.length === 1) {
+      onSelectIndex(0);
+      return;
+    }
+    const localX = e.nativeEvent.locationX;
+    const svgX = (localX / Math.max(1, containerWidth)) * width;
+    const ratio = Math.max(0, Math.min(1, (svgX - padLeft) / innerW));
+    const nearest = Math.round(ratio * (points.length - 1));
+    onSelectIndex(nearest);
+  };
+
+  const safeSelected =
+    selectedIndex != null && selectedIndex >= 0 && selectedIndex < points.length
+      ? selectedIndex
+      : null;
+
+  const selectedX = safeSelected != null ? xFor(safeSelected, points.length) : 0;
+  const selectedY = safeSelected != null ? yFor(points[safeSelected].value) : 0;
 
   return (
     <View style={styles.wrap}>
@@ -100,75 +178,138 @@ export function TrendLineChart({
         </View>
       ) : null}
 
-      <Svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`}>
-        <Defs>
-          <LinearGradient id={`trendGrad_${unit.replace(/\W/g, '')}`} x1="0" y1="0" x2="0" y2="1">
-            <Stop offset="0%" stopColor={accentColor} stopOpacity="0.18" />
-            <Stop offset="100%" stopColor={accentColor} stopOpacity="0.01" />
-          </LinearGradient>
-        </Defs>
+      <View
+        onLayout={handleLayout}
+        onStartShouldSetResponder={() => interactive}
+        onMoveShouldSetResponder={() => interactive}
+        onResponderTerminationRequest={() => false}
+        onResponderGrant={selectFromEvent}
+        onResponderMove={selectFromEvent}
+      >
+        <Svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`}>
+          <Defs>
+            <LinearGradient
+              id={`trendGrad_${unit.replace(/\W/g, '')}`}
+              x1="0"
+              y1="0"
+              x2="0"
+              y2="1"
+            >
+              <Stop offset="0%" stopColor={accentColor} stopOpacity="0.18" />
+              <Stop offset="100%" stopColor={accentColor} stopOpacity="0.01" />
+            </LinearGradient>
+          </Defs>
 
-        {[0, 0.5, 1].map((t, idx) => {
-          const y = padTop + innerH - t * innerH;
-          const v = yMin + ySpan * t;
-          return (
-            <React.Fragment key={idx}>
-              <Line
-                x1={padLeft}
-                y1={y}
-                x2={width - padRight}
-                y2={y}
-                stroke={colors.border}
-                strokeDasharray={idx === 0 ? undefined : '4 4'}
-                strokeWidth={1}
-              />
-              <SvgText x={padLeft - 6} y={y + 4} fontSize={9.5} fill={colors.textMuted} textAnchor="end">
-                {v >= 100 ? Math.round(v) : v.toFixed(1)}
-              </SvgText>
-            </React.Fragment>
-          );
-        })}
+          {[0, 0.5, 1].map((t, idx) => {
+            const y = padTop + innerH - t * innerH;
+            const v = yMin + ySpan * t;
+            return (
+              <React.Fragment key={idx}>
+                <Line
+                  x1={padLeft}
+                  y1={y}
+                  x2={width - padRight}
+                  y2={y}
+                  stroke={colors.border}
+                  strokeDasharray={idx === 0 ? undefined : '4 4'}
+                  strokeWidth={1}
+                />
+                <SvgText
+                  x={padLeft - 6}
+                  y={y + 4}
+                  fontSize={9.5}
+                  fill={colors.textMuted}
+                  textAnchor="end"
+                >
+                  {v >= 100 ? Math.round(v) : v.toFixed(1)}
+                </SvgText>
+              </React.Fragment>
+            );
+          })}
 
-        {area ? <Path d={area} fill={`url(#trendGrad_${unit.replace(/\W/g, '')})`} /> : null}
-        {points.length > 1 ? (
-          <Path d={path} fill="none" stroke={accentColor} strokeWidth={2.3} strokeLinecap="round" strokeLinejoin="round" />
-        ) : null}
-        {secPath ? (
-          <Path
-            d={secPath}
-            fill="none"
-            stroke={secondaryColor}
-            strokeWidth={2}
-            strokeDasharray="5 4"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        ) : null}
-
-        {points.map((p, i) => (
-          <React.Fragment key={`${p.label}_${i}`}>
-            <Circle
-              cx={xFor(i, points.length)}
-              cy={yFor(p.value)}
-              r={points.length > 16 ? 2.5 : 3.5}
-              fill={colors.bg}
+          {area ? (
+            <Path d={area} fill={`url(#trendGrad_${unit.replace(/\W/g, '')})`} />
+          ) : null}
+          {points.length > 1 ? (
+            <Path
+              d={path}
+              fill="none"
               stroke={accentColor}
-              strokeWidth={2}
+              strokeWidth={2.3}
+              strokeLinecap="round"
+              strokeLinejoin="round"
             />
-            {points.length <= 6 || i === 0 || i === points.length - 1 || i === Math.floor(points.length / 2) ? (
-              <SvgText
-                x={xFor(i, points.length)}
-                y={height - 8}
-                fontSize={9.5}
-                fill={colors.textMuted}
-                textAnchor="middle"
-              >
-                {p.label}
-              </SvgText>
-            ) : null}
-          </React.Fragment>
-        ))}
-      </Svg>
+          ) : null}
+          {secPath ? (
+            <Path
+              d={secPath}
+              fill="none"
+              stroke={secondaryColor}
+              strokeWidth={2}
+              strokeDasharray="5 4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          ) : null}
+
+          {/* Crosshair verticale quando selezionato */}
+          {safeSelected != null ? (
+            <Line
+              x1={selectedX}
+              y1={padTop}
+              x2={selectedX}
+              y2={padTop + innerH}
+              stroke={colors.textSecondary}
+              strokeWidth={1.2}
+              strokeDasharray="3 3"
+              opacity={0.75}
+            />
+          ) : null}
+
+          {points.map((p, i) => {
+            const isSel = safeSelected === i;
+            return (
+              <React.Fragment key={`${p.label}_${i}`}>
+                <Circle
+                  cx={xFor(i, points.length)}
+                  cy={yFor(p.value)}
+                  r={isSel ? 5.5 : points.length > 16 ? 2.5 : 3.5}
+                  fill={isSel ? accentColor : colors.bg}
+                  stroke={isSel ? colors.textPrimary : accentColor}
+                  strokeWidth={isSel ? 2.2 : 2}
+                />
+                {labelIndices.has(i) ? (
+                  <SvgText
+                    x={xFor(i, points.length)}
+                    y={height - 8}
+                    fontSize={9.5}
+                    fill={isSel ? colors.textPrimary : colors.textMuted}
+                    fontWeight={isSel ? '700' : '400'}
+                    textAnchor={
+                      i === 0 && points.length > 1
+                        ? 'start'
+                        : i === points.length - 1 && points.length > 1
+                          ? 'end'
+                          : 'middle'
+                    }
+                  >
+                    {p.label}
+                  </SvgText>
+                ) : null}
+              </React.Fragment>
+            );
+          })}
+          {safeSelected != null ? (
+            <Circle
+              cx={selectedX}
+              cy={selectedY}
+              r={10}
+              fill={accentColor}
+              fillOpacity={0.18}
+            />
+          ) : null}
+        </Svg>
+      </View>
     </View>
   );
 }

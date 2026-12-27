@@ -26,6 +26,15 @@ export interface ExerciseRepository {
   getById(id: string): Promise<Exercise | null>;
   getFilterOptions(): Promise<{ muscles: string[]; equipment: string[] }>;
   createCustom(input: Omit<Exercise, 'id' | 'isCustom'>): Promise<Exercise>;
+  updateCustom(
+    id: string,
+    patch: Partial<
+      Pick<
+        Exercise,
+        'name' | 'primaryMuscles' | 'secondaryMuscles' | 'equipment' | 'movementPattern' | 'instructions'
+      >
+    >
+  ): Promise<Exercise>;
   deleteCustom(id: string): Promise<void>;
 }
 
@@ -61,6 +70,17 @@ export interface WorkoutRepository {
   importSessionsBulk(
     sessions: WorkoutSession[]
   ): Promise<{ imported: number; skippedDuplicates: number; setsImported: number }>;
+  deleteHevyImportedSessions(): Promise<number>;
+  updateExerciseSessionLog(
+    sessionId: string,
+    exerciseId: string,
+    payload: {
+      dateKey: string;
+      sessionName: string;
+      sets: Array<{ id?: string; weightKg: number; reps: number; rpe: number | null; isFailure: boolean }>;
+    }
+  ): Promise<void>;
+  deleteExerciseFromSession(sessionId: string, exerciseId: string): Promise<void>;
   getStats(): Promise<WorkoutStats>;
 }
 

@@ -14,12 +14,12 @@ import { ChevronDown, Info, Search, X } from 'lucide-react-native';
 import { getServices } from '../../services';
 import type { Exercise } from '../../types/models';
 import {
-  MUSCLE_GROUPS,
-  QUICK_EQUIPMENT_FILTERS,
+  ALL_RAW_MUSCLES,
+  EQUIPMENT_FILTER_CARDS,
   getEquipmentLabelIt,
   getMuscleLabelIt,
   getPrimaryMuscleGroup,
-  getRawMusclesForGroup,
+  matchesEquipmentFilter,
   type MuscleGroupId,
 } from '../../utils/muscles';
 import {
@@ -31,6 +31,8 @@ import { colors, radii, spacing, typography } from '../../theme/tokens';
 import { ChipFilter } from '../ui/ChipFilter';
 import { TactileButton } from '../ui/TactileButton';
 import { ExerciseThumbnail } from './ExerciseThumbnail';
+import { EquipmentFilterSheet } from './EquipmentFilterSheet';
+import { MuscleFilterSheet } from './MuscleFilterSheet';
 
 export interface ExercisePickerModalProps {
   visible: boolean;
@@ -61,8 +63,8 @@ export function ExercisePickerModal({
 }: ExercisePickerModalProps) {
   const [query, setQuery] = useState('');
   const [equipmentFilter, setEquipmentFilter] = useState<string>('all');
-  const [muscleGroupFilter, setMuscleGroupFilter] = useState<MuscleGroupId | 'all'>('all');
-  const [openDropdown, setOpenDropdown] = useState<'none' | 'equipment' | 'muscle'>('none');
+  const [muscleFilter, setMuscleFilter] = useState<string>('all');
+  const [sheetOpen, setSheetOpen] = useState<'none' | 'equipment' | 'muscle'>('none');
 
   const [allExercises, setAllExercises] = useState<Exercise[]>([]);
   const [recentIds, setRecentIds] = useState<string[]>([]);
@@ -76,7 +78,7 @@ export function ExercisePickerModal({
   const loadData = useCallback(async () => {
     const svc = getServices();
     const [catalog, recents] = await Promise.all([
-      svc.exercises.search({ limit: 1200 }),
+      svc.exercises.search({ limit: 1500 }),
       svc.workouts.listRecentExerciseIds(12),
     ]);
     setAllExercises(catalog);
@@ -87,8 +89,8 @@ export function ExercisePickerModal({
     if (!visible) return;
     setQuery('');
     setEquipmentFilter('all');
-    setMuscleGroupFilter('all');
-    setOpenDropdown('none');
+    setMuscleFilter('all');
+    setSheetOpen('none');
     setCreating(false);
     loadData().catch(() => {});
   }, [visible, loadData]);
@@ -112,15 +114,11 @@ export function ExercisePickerModal({
         if (getPrimaryMuscleGroup(ex) !== requiredPrimaryGroup) return false;
       }
 
-      if (equipmentFilter !== 'all') {
-        const eq = (ex.equipment ?? 'body only').toLowerCase();
-        if (eq !== equipmentFilter.toLowerCase()) return false;
-      }
+      if (!matchesEquipmentFilter(ex.equipment, equipmentFilter)) return false;
 
-      if (muscleGroupFilter !== 'all') {
-        const rawList = getRawMusclesForGroup(muscleGroupFilter);
+      if (muscleFilter !== 'all') {
         const primary = (ex.primaryMuscles[0] ?? '').toLowerCase();
-        if (!rawList.includes(primary)) return false;
+        if (primary !== muscleFilter.toLowerCase()) return false;
       }
 
       if (query.trim().length > 0) {
@@ -138,12 +136,15 @@ export function ExercisePickerModal({
       requiredPattern,
       requiredPrimaryGroup,
       equipmentFilter,
-      muscleGroupFilter,
+      muscleFilter,
       query,
     ]
   );
 
-  const filtered = useMemo(() => allExercises.filter(filterPredicate), [allExercises, filterPredicate]);
+  const filtered = useMemo(
+    () => allExercises.filter(filterPredicate),
+    [allExercises, filterPredicate]
+  );
 
   const suggested = useMemo(() => {
     if (mode !== 'replace' || !refPrimaryGroup) return [];
@@ -151,7 +152,6 @@ export function ExercisePickerModal({
       if (referenceExercise?.id && ex.id === referenceExercise.id) return false;
       return getPrimaryMuscleGroup(ex) === refPrimaryGroup;
     });
-    // Priorità a chi condivide anche il pattern motorio
     if (referenceExercise) {
       const refPat = classifyMovementPattern(referenceExercise);
       base.sort((a, b) => {
@@ -173,7 +173,7 @@ export function ExercisePickerModal({
     return items.slice(0, 6);
   }, [filtered, recentIds]);
 
-  const visibleAll = useMemo(() => filtered.slice(0, 80), [filtered]);
+  const visibleAll = useMemo(() => filtered.slice(0, 100), [filtered]);
 
   const handleCreate = async () => {
     if (!newName.trim()) {
@@ -203,12 +203,14 @@ export function ExercisePickerModal({
   const equipLabel =
     equipmentFilter === 'all'
       ? "Tutta l'attrezzatura"
-      : getEquipmentLabelIt(equipmentFilter);
+      : EQUIPMENT_FILTER_CARDS.find((c) => c.id === equipmentFilter)?.label ??
+        getEquipmentLabelIt(equipmentFilter);
 
   const muscleLabel =
-    muscleGroupFilter === 'all'
+    muscleFilter === 'all'
       ? 'Tutti i muscoli'
-      : MUSCLE_GROUPS.find((g) => g.id === muscleGroupFilter)?.label ?? 'Tutti i muscoli';
+      : ALL_RAW_MUSCLES.find((m) => m.id === muscleFilter)?.label ??
+        getMuscleLabelIt(muscleFilter);
 
   const renderRow = (ex: Exercise, keyPrefix: string) => (
     <Pressable
@@ -270,18 +272,18 @@ export function ExercisePickerModal({
               placeholderTextColor={colors.textMuted}
               autoFocus
             />
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-              {MUSCLE_GROUPS.map((g) => (
+            <View style={styles.wrapChips}>
+              {ALL_RAW_MUSCLES.map((m) => (
                 <ChipFilter
-                  key={g.id}
-                  label={g.shortLabel}
-                  active={newMuscle === g.rawMuscles[0]}
-                  onPress={() => setNewMuscle(g.rawMuscles[0])}
+                  key={m.id}
+                  label={m.label}
+                  active={newMuscle === m.id}
+                  onPress={() => setNewMuscle(m.id)}
                 />
               ))}
-            </ScrollView>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-              {QUICK_EQUIPMENT_FILTERS.filter((e) => e.id !== 'all').map((eq) => (
+            </View>
+            <View style={styles.wrapChips}>
+              {EQUIPMENT_FILTER_CARDS.map((eq) => (
                 <ChipFilter
                   key={eq.id}
                   label={eq.label}
@@ -290,7 +292,7 @@ export function ExercisePickerModal({
                   tone="secondary"
                 />
               ))}
-            </ScrollView>
+            </View>
             <TactileButton label="Crea e seleziona" onPress={handleCreate} />
           </ScrollView>
         ) : (
@@ -316,17 +318,15 @@ export function ExercisePickerModal({
             {requiredPattern && requiredPattern !== 'other' ? (
               <View style={styles.patternPill}>
                 <Text style={styles.patternText}>
-                  Solo compatibili: {getMovementPatternLabelIt(requiredPattern)}
+                  {getMovementPatternLabelIt(requiredPattern)}
                 </Text>
               </View>
             ) : null}
 
-            {/* Due pulsanti filtro affiancati */}
+            {/* Due soli pulsanti filtro affiancati 50% / 50% */}
             <View style={styles.filterButtons}>
               <Pressable
-                onPress={() =>
-                  setOpenDropdown((d) => (d === 'equipment' ? 'none' : 'equipment'))
-                }
+                onPress={() => setSheetOpen('equipment')}
                 style={[
                   styles.filterBtn,
                   equipmentFilter !== 'all' && styles.filterBtnActive,
@@ -341,80 +341,33 @@ export function ExercisePickerModal({
                 >
                   {equipLabel}
                 </Text>
-                <ChevronDown size={15} color={colors.textSecondary} />
+                <ChevronDown
+                  size={15}
+                  color={equipmentFilter !== 'all' ? colors.secondary : colors.textSecondary}
+                />
               </Pressable>
               <Pressable
-                onPress={() =>
-                  setOpenDropdown((d) => (d === 'muscle' ? 'none' : 'muscle'))
-                }
+                onPress={() => setSheetOpen('muscle')}
                 style={[
                   styles.filterBtn,
-                  muscleGroupFilter !== 'all' && styles.filterBtnActive,
+                  muscleFilter !== 'all' && styles.filterBtnActive,
                 ]}
               >
                 <Text
                   style={[
                     styles.filterBtnText,
-                    muscleGroupFilter !== 'all' && styles.filterBtnTextActive,
+                    muscleFilter !== 'all' && styles.filterBtnTextActive,
                   ]}
                   numberOfLines={1}
                 >
                   {muscleLabel}
                 </Text>
-                <ChevronDown size={15} color={colors.textSecondary} />
+                <ChevronDown
+                  size={15}
+                  color={muscleFilter !== 'all' ? colors.secondary : colors.textSecondary}
+                />
               </Pressable>
             </View>
-
-            {openDropdown === 'equipment' ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.dropdownRow}
-                style={styles.dropdownScroll}
-              >
-                {QUICK_EQUIPMENT_FILTERS.map((eq) => (
-                  <ChipFilter
-                    key={eq.id}
-                    label={eq.label}
-                    active={equipmentFilter === eq.id}
-                    onPress={() => {
-                      setEquipmentFilter(eq.id);
-                      setOpenDropdown('none');
-                    }}
-                    tone="secondary"
-                  />
-                ))}
-              </ScrollView>
-            ) : null}
-
-            {openDropdown === 'muscle' ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.dropdownRow}
-                style={styles.dropdownScroll}
-              >
-                <ChipFilter
-                  label="Tutti"
-                  active={muscleGroupFilter === 'all'}
-                  onPress={() => {
-                    setMuscleGroupFilter('all');
-                    setOpenDropdown('none');
-                  }}
-                />
-                {MUSCLE_GROUPS.map((g) => (
-                  <ChipFilter
-                    key={g.id}
-                    label={g.shortLabel}
-                    active={muscleGroupFilter === g.id}
-                    onPress={() => {
-                      setMuscleGroupFilter(g.id);
-                      setOpenDropdown('none');
-                    }}
-                  />
-                ))}
-              </ScrollView>
-            ) : null}
 
             <ScrollView
               contentContainerStyle={styles.listContent}
@@ -435,9 +388,7 @@ export function ExercisePickerModal({
               ) : null}
 
               <View style={styles.section}>
-                <Text style={styles.sectionTitle}>
-                  Tutti gli esercizi ({filtered.length})
-                </Text>
+                <Text style={styles.sectionTitle}>Tutti gli esercizi</Text>
                 {visibleAll.length === 0 ? (
                   <Text style={styles.emptyText}>Nessun esercizio compatibile trovato.</Text>
                 ) : (
@@ -447,6 +398,24 @@ export function ExercisePickerModal({
             </ScrollView>
           </>
         )}
+
+        <EquipmentFilterSheet
+          visible={sheetOpen === 'equipment'}
+          selectedId={equipmentFilter}
+          resultCount={filtered.length}
+          onSelect={(id) => setEquipmentFilter(id)}
+          onClear={() => setEquipmentFilter('all')}
+          onClose={() => setSheetOpen('none')}
+        />
+
+        <MuscleFilterSheet
+          visible={sheetOpen === 'muscle'}
+          selectedMuscle={muscleFilter}
+          resultCount={filtered.length}
+          onSelect={(id) => setMuscleFilter(id)}
+          onClear={() => setMuscleFilter('all')}
+          onClose={() => setSheetOpen('none')}
+        />
       </SafeAreaView>
     </Modal>
   );
@@ -525,7 +494,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    minHeight: 40,
+    minHeight: 42,
     borderRadius: radii.control,
     backgroundColor: colors.surface2,
     paddingHorizontal: spacing.sm,
@@ -541,16 +510,6 @@ const styles = StyleSheet.create({
   },
   filterBtnTextActive: {
     color: colors.secondary,
-  },
-  dropdownScroll: {
-    maxHeight: 44,
-    flexGrow: 0,
-    marginBottom: spacing.xs,
-  },
-  dropdownRow: {
-    paddingHorizontal: spacing.lg,
-    gap: spacing.xs + 2,
-    alignItems: 'center',
   },
   listContent: {
     paddingHorizontal: spacing.lg,
@@ -618,7 +577,9 @@ const styles = StyleSheet.create({
     minHeight: 48,
     fontSize: 15,
   },
-  chipRow: {
+  wrapChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: spacing.xs + 2,
   },
 });

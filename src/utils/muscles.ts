@@ -103,8 +103,8 @@ const MUSCLE_LABELS_IT: Record<string, string> = {
   glutes: 'Glutei',
   hamstrings: 'Femorali',
   lats: 'Dorsali',
-  'lower back': 'Lombari',
-  'middle back': 'Centro schiena',
+  'lower back': 'Parte bassa della schiena',
+  'middle back': 'Parte superiore della schiena',
   neck: 'Collo',
   quadriceps: 'Quadricipiti',
   shoulders: 'Spalle',
@@ -114,12 +114,14 @@ const MUSCLE_LABELS_IT: Record<string, string> = {
 
 const EQUIPMENT_LABELS_IT: Record<string, string> = {
   barbell: 'Bilanciere',
-  dumbbell: 'Manubri',
-  machine: 'Macchinario',
-  cable: 'Cavi',
-  'body only': 'Corpo libero',
+  dumbbell: 'Manubrio',
+  machine: 'Macchina',
+  cable: 'Cavo',
+  'body only': 'Nessuna',
   kettlebells: 'Kettlebell',
-  bands: 'Elastici',
+  bands: 'Fascia di resistenza',
+  plate: 'Disco',
+  suspension: 'Fasce di sospensione',
   'e-z curl bar': 'Bilanciere EZ',
   'exercise ball': 'Fitball',
   'foam roll': 'Foam roller',
@@ -132,6 +134,72 @@ const LEVEL_LABELS_IT: Record<string, string> = {
   intermediate: 'Intermedio',
   expert: 'Avanzato',
 };
+
+export interface RawMuscleOption {
+  id: string;
+  label: string;
+  view: 'front' | 'back';
+}
+
+export const UPPER_BODY_MUSCLES: RawMuscleOption[] = [
+  { id: 'abdominals', label: 'Addominali', view: 'front' },
+  { id: 'forearms', label: 'Avambracci', view: 'front' },
+  { id: 'biceps', label: 'Bicipiti', view: 'front' },
+  { id: 'neck', label: 'Collo', view: 'front' },
+  { id: 'lats', label: 'Dorsali', view: 'back' },
+  { id: 'lower back', label: 'Parte bassa della schiena', view: 'back' },
+  { id: 'middle back', label: 'Parte superiore della schiena', view: 'back' },
+  { id: 'chest', label: 'Petto', view: 'front' },
+  { id: 'shoulders', label: 'Spalle', view: 'front' },
+  { id: 'traps', label: 'Trapezi', view: 'back' },
+  { id: 'triceps', label: 'Tricipiti', view: 'back' },
+];
+
+export const LOWER_BODY_MUSCLES: RawMuscleOption[] = [
+  { id: 'abductors', label: 'Abduttori', view: 'back' },
+  { id: 'adductors', label: 'Adduttori', view: 'front' },
+  { id: 'glutes', label: 'Glutei', view: 'back' },
+  { id: 'hamstrings', label: 'Femorali', view: 'back' },
+  { id: 'quadriceps', label: 'Quadricipiti', view: 'front' },
+  { id: 'calves', label: 'Polpacci', view: 'back' },
+];
+
+export const ALL_RAW_MUSCLES: RawMuscleOption[] = [
+  ...UPPER_BODY_MUSCLES,
+  ...LOWER_BODY_MUSCLES,
+];
+
+export interface EquipmentFilterOption {
+  id: string;
+  label: string;
+  matchValues: string[];
+}
+
+export const EQUIPMENT_FILTER_CARDS: EquipmentFilterOption[] = [
+  { id: 'body only', label: 'Nessuna', matchValues: ['body only', 'none', 'bodyweight'] },
+  { id: 'barbell', label: 'Bilanciere', matchValues: ['barbell', 'e-z curl bar'] },
+  { id: 'plate', label: 'Disco', matchValues: ['plate'] },
+  { id: 'suspension', label: 'Fasce di sospensione', matchValues: ['suspension'] },
+  { id: 'bands', label: 'Fascia di resistenza', matchValues: ['bands'] },
+  { id: 'kettlebells', label: 'Kettlebell', matchValues: ['kettlebells', 'kettlebell'] },
+  { id: 'machine', label: 'Macchina', matchValues: ['machine'] },
+  { id: 'dumbbell', label: 'Manubrio', matchValues: ['dumbbell'] },
+  { id: 'cable', label: 'Cavo', matchValues: ['cable'] },
+  { id: 'other', label: 'Altro', matchValues: ['other', 'exercise ball', 'foam roll', 'medicine ball'] },
+];
+
+export function matchesEquipmentFilter(
+  exerciseEquipment: string | null | undefined,
+  filterId: string
+): boolean {
+  if (!filterId || filterId === 'all') return true;
+  const normalized = (exerciseEquipment ?? 'body only').trim().toLowerCase();
+  const card = EQUIPMENT_FILTER_CARDS.find((c) => c.id === filterId);
+  if (card) {
+    return card.matchValues.includes(normalized);
+  }
+  return normalized === filterId.toLowerCase();
+}
 
 export function mapRawMuscleToGroup(rawMuscle?: string | null): MuscleGroupId {
   if (!rawMuscle) return 'core_calves';
@@ -149,13 +217,14 @@ export function getMuscleGroupMeta(groupId: MuscleGroupId): MuscleGroupMeta {
 }
 
 export function getMuscleLabelIt(rawMuscle?: string | null): string {
-  if (!rawMuscle) return 'Altro';
+  if (!rawMuscle) return 'Petto';
   const key = rawMuscle.trim().toLowerCase();
+  if (key === 'other' || key === '') return 'Generale';
   return MUSCLE_LABELS_IT[key] ?? rawMuscle;
 }
 
 export function getEquipmentLabelIt(equipment?: string | null): string {
-  if (!equipment) return 'Corpo libero';
+  if (!equipment) return 'Nessuna';
   const key = equipment.trim().toLowerCase();
   return EQUIPMENT_LABELS_IT[key] ?? equipment;
 }
@@ -170,6 +239,128 @@ export function getRawMusclesForGroup(groupId: MuscleGroupId): string[] {
   return MUSCLE_GROUP_MAP[groupId]?.rawMuscles ?? [];
 }
 
+/**
+ * Classificazione intelligente IT/EN del muscolo primario e attrezzatura dal nome esercizio.
+ * Ordine critico: Spalle viene controllato PRIMA di Dorsali (`lat`) così "Alzate Laterali"
+ * non viene mai classificato come `lats`.
+ * Non restituisce mai 'other' come muscolo primario.
+ */
+export function inferMuscleAndEquipmentFromName(title: string): {
+  muscle: string;
+  secondary: string[];
+  equipment: string;
+} {
+  const n = title
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  // Attrezzatura
+  let equipment = 'machine';
+  if (/\b(cavo|cavi|cable|pulley|rope|corda)\b/.test(n)) equipment = 'cable';
+  else if (/\b(manubri|manubrio|dumbbell|db)\b/.test(n)) equipment = 'dumbbell';
+  else if (/\b(bilanciere|barbell|ez bar|ez-bar|e-z|bb)\b/.test(n)) equipment = 'barbell';
+  else if (/\b(kettlebell|kb)\b/.test(n)) equipment = 'kettlebells';
+  else if (/\b(band|bands|elastico|elastici|fascia di resistenza)\b/.test(n)) equipment = 'bands';
+  else if (/\b(trx|sospensione|suspension|anelli|rings)\b/.test(n)) equipment = 'suspension';
+  else if (/\b(disco|plate|piastra)\b/.test(n)) equipment = 'plate';
+  else if (/\b(corpo libero|bodyweight|pull-?up|chin-?up|trazioni|push-?up|piegamenti|plank|dip)\b/.test(n))
+    equipment = 'body only';
+  else if (/\b(macchina|macchinario|machine|smith|multipower|pec deck|leg press|hack squat|pendulum)\b/.test(n))
+    equipment = 'machine';
+
+  // 1) Spalle (PRIMA di lats per evitare match di "lat" dentro "laterali"!)
+  if (
+    /\b(alzate laterali|lateral raise|alzate frontali|front raise|military|shoulder press|lento avanti|arnold|overhead press|ohp|face pull|rear delt|reverse fly|alzate posteriori|y-?raise|spalle|deltoid|deltoidi|upright row|tirate al mento|spinte.*spalle|shoulder)\b/.test(
+      n
+    )
+  ) {
+    return { muscle: 'shoulders', secondary: ['triceps', 'traps'], equipment };
+  }
+
+  // 2) Addome / Core
+  if (/\b(crunch|plank|sit-?up|leg raise|knee raise|ab wheel|russian twist|pallof|abs|addom|addomin|core)\b/.test(n)) {
+    return { muscle: 'abdominals', secondary: [], equipment };
+  }
+
+  // 3) Gambe (prima di biceps per "leg curl" e di chest per "leg press")
+  if (/\b(leg curl|hamstring curl|femorali|hamstring|nordic|rdl|romanian|stacco rumeno|stiff-?leg|good morning)\b/.test(n)) {
+    return { muscle: 'hamstrings', secondary: ['glutes', 'lower back'], equipment };
+  }
+  if (/\b(hip thrust|glute bridge|glutei|glutes|glute|kickback.*glute)\b/.test(n)) {
+    return { muscle: 'glutes', secondary: ['hamstrings'], equipment };
+  }
+  if (/\b(calf|calves|polpacc|soleus|gastrocnem)\b/.test(n)) {
+    return { muscle: 'calves', secondary: [], equipment };
+  }
+  if (/\b(abductor|abduttori|abduzione anca)\b/.test(n)) {
+    return { muscle: 'abductors', secondary: ['glutes'], equipment };
+  }
+  if (/\b(adductor|adduttori|adduzione anca)\b/.test(n)) {
+    return { muscle: 'adductors', secondary: [], equipment };
+  }
+  if (/\b(deadlift|stacco|sumo deadlift)\b/.test(n)) {
+    return { muscle: 'hamstrings', secondary: ['glutes', 'lower back'], equipment };
+  }
+  if (
+    /\b(squat|leg press|pressa|leg extension|knee extension|affondi|lunge|split squat|bulgarian|bulgaro|step-?up|pendulum|hack squat|sissy|quadricip|quads)\b/.test(
+      n
+    )
+  ) {
+    return { muscle: 'quadriceps', secondary: ['glutes'], equipment };
+  }
+
+  // 4) Tricipiti (prima di chest per "jm press" / "french press")
+  if (
+    /\b(tricep|triceps|tricipit|pushdown|push down|french press|skull\s?crusher|katana|jm press|overhead.*extension|estensioni.*tricip|kickback|close-?grip bench)\b/.test(
+      n
+    )
+  ) {
+    return { muscle: 'triceps', secondary: [], equipment };
+  }
+
+  // 5) Bicipiti / Avambracci
+  if (/\b(wrist curl|reverse curl.*forearm|avambracc|forearm|farmer|grip)\b/.test(n)) {
+    return { muscle: 'forearms', secondary: ['biceps'], equipment };
+  }
+  if (/\b(bicep|biceps|bicipit|preacher|scott|bayesian|spider curl|hammer curl|concentration curl|curl)\b/.test(n)) {
+    return { muscle: 'biceps', secondary: ['forearms'], equipment };
+  }
+
+  // 6) Petto
+  if (
+    /\b(panca|bench|chest|petto|pettorali|croci|fly|flye|pec deck|pec fly|crossover|cross-?over|push-?up|piegamenti|flessioni|dips?|chest press|spinte.*pett|incline press)\b/.test(
+      n
+    )
+  ) {
+    return { muscle: 'chest', secondary: ['shoulders', 'triceps'], equipment };
+  }
+
+  // 7) Schiena (trapezi, lombari, dorsali, centro schiena)
+  if (/\b(shrug|scrollate|trapez|traps)\b/.test(n)) {
+    return { muscle: 'traps', secondary: ['shoulders'], equipment };
+  }
+  if (/\b(hyperextension|iperestensioni|back extension|lombar|lower back)\b/.test(n)) {
+    return { muscle: 'lower back', secondary: ['glutes', 'hamstrings'], equipment };
+  }
+  if (
+    /\b(pulldowns?|pull-?downs?|lat\s+pull|lat\s+machine|pull-?ups?|chin-?ups?|trazioni|pullover|iliac)\b/.test(
+      n
+    )
+  ) {
+    return { muscle: 'lats', secondary: ['biceps', 'middle back'], equipment };
+  }
+  if (/\b(row|rematore|pulley|t-?bar|high row|low row|chest-?supported|schiena|dorsal|back)\b/.test(n)) {
+    return { muscle: 'middle back', secondary: ['lats', 'biceps'], equipment };
+  }
+
+  // Fallback sensato: mai 'other'
+  if (/\b(press|spinta)\b/.test(n)) {
+    return { muscle: 'chest', secondary: ['shoulders'], equipment };
+  }
+  return { muscle: 'middle back', secondary: [], equipment };
+}
+
 export type RadarAxisId = 'back' | 'chest' | 'abs' | 'shoulders' | 'arms' | 'legs';
 
 export interface RadarAxisMeta {
@@ -177,7 +368,7 @@ export interface RadarAxisMeta {
   label: string;
 }
 
-// Ordine esagonale orario partendo dall'alto (come radar chart standard)
+// Ordine esagonale orario partendo dall'alto
 export const RADAR_AXES: RadarAxisMeta[] = [
   { id: 'back', label: 'Schiena' },
   { id: 'chest', label: 'Petto' },
@@ -199,10 +390,5 @@ export function mapRawMuscleToRadarAxis(rawMuscle?: string | null): RadarAxisId 
 
 export const QUICK_EQUIPMENT_FILTERS: Array<{ id: string; label: string }> = [
   { id: 'all', label: 'Tutto' },
-  { id: 'barbell', label: 'Bilanciere' },
-  { id: 'dumbbell', label: 'Manubri' },
-  { id: 'machine', label: 'Macchinario' },
-  { id: 'cable', label: 'Cavi' },
-  { id: 'body only', label: 'Corpo libero' },
-  { id: 'kettlebells', label: 'Kettlebell' },
+  ...EQUIPMENT_FILTER_CARDS.map((c) => ({ id: c.id, label: c.label })),
 ];

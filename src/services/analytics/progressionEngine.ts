@@ -3,6 +3,7 @@ import {
   RADAR_AXES,
   getMuscleGroupMeta,
   getPrimaryMuscleGroup,
+  inferMuscleAndEquipmentFromName,
   mapRawMuscleToGroup,
   mapRawMuscleToRadarAxis,
   type MuscleGroupId,
@@ -565,11 +566,17 @@ export interface PeriodComparisonStats {
   deltaSets: number | null;
 }
 
+function getLocalEndOfDayMs(now: Date): number {
+  const end = new Date(now);
+  end.setHours(23, 59, 59, 999);
+  return end.getTime();
+}
+
 function accumulateAxisWeights(
   sets: HistoricalSetEntry[],
   exerciseLookup: Map<string, Pick<Exercise, 'name' | 'primaryMuscles' | 'secondaryMuscles' | 'mechanic' | 'force'>>,
   startMs: number | null,
-  endMs: number
+  endMs: number | null
 ): Record<RadarAxisId, number> {
   const acc: Record<RadarAxisId, number> = {
     back: 0,
@@ -582,11 +589,21 @@ function accumulateAxisWeights(
 
   for (const s of sets) {
     const t = new Date(s.sessionDate).getTime();
-    if (Number.isNaN(t) || t > endMs) continue;
+    if (Number.isNaN(t)) continue;
+    if (endMs != null && t > endMs) continue;
     if (startMs != null && t < startMs) continue;
 
-    const ex = exerciseLookup.get(s.exerciseId);
-    if (!ex) continue;
+    let ex = exerciseLookup.get(s.exerciseId);
+    if (!ex) {
+      const inferred = inferMuscleAndEquipmentFromName(s.exerciseName);
+      ex = {
+        name: s.exerciseName,
+        primaryMuscles: [inferred.muscle],
+        secondaryMuscles: inferred.secondary,
+        mechanic: null,
+        force: null,
+      };
+    }
 
     const pattern = classifyMovementPattern(ex);
     const primaryAxis = mapRawMuscleToRadarAxis(ex.primaryMuscles[0]);
@@ -631,8 +648,9 @@ export function computeRadarMuscleDistribution(
   rangeDays: number | null,
   now: Date = new Date()
 ): RadarAxisDatum[] {
-  const endMs = now.getTime();
-  const currentStartMs = rangeDays != null ? endMs - rangeDays * 24 * 60 * 60 * 1000 : null;
+  const endMs = rangeDays != null ? getLocalEndOfDayMs(now) : null;
+  const currentStartMs =
+    rangeDays != null && endMs != null ? endMs - rangeDays * 24 * 60 * 60 * 1000 + 1 : null;
   const current = accumulateAxisWeights(sets, exerciseLookup, currentStartMs, endMs);
 
   const previous: Record<RadarAxisId, number> =
@@ -669,8 +687,9 @@ export function computePeriodComparisonStats(
   rangeDays: number | null,
   now: Date = new Date()
 ): PeriodComparisonStats {
-  const endMs = now.getTime();
-  const startMs = rangeDays != null ? endMs - rangeDays * 24 * 60 * 60 * 1000 : null;
+  const endMs = rangeDays != null ? getLocalEndOfDayMs(now) : null;
+  const startMs =
+    rangeDays != null && endMs != null ? endMs - rangeDays * 24 * 60 * 60 * 1000 + 1 : null;
   const prevStartMs =
     rangeDays != null && startMs != null ? startMs - rangeDays * 24 * 60 * 60 * 1000 : null;
 
@@ -685,9 +704,11 @@ export function computePeriodComparisonStats(
   let prevSets = 0;
 
   for (const s of sessions) {
-    if (!s.finishedAt) continue;
-    const t = new Date(s.finishedAt).getTime();
-    if (Number.isNaN(t) || t > endMs) continue;
+    const dateStr = s.startedAt || s.finishedAt;
+    if (!dateStr) continue;
+    const t = new Date(dateStr).getTime();
+    if (Number.isNaN(t)) continue;
+    if (endMs != null && t > endMs) continue;
     const completedSets = s.sets.filter((x) => x.completed).length;
 
     if (startMs == null || t >= startMs) {

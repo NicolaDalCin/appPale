@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
@@ -60,11 +60,12 @@ export function MuscleRecapScreen() {
   const [rangeDays, setRangeDays] = useState<number | null>(30);
   const [progMonths, setProgMonths] = useState<ProgressionWindowMonths>(3);
   const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
+  const autoPickedRangeRef = useRef(false);
 
   const load = useCallback(async () => {
     const svc = getServices();
     const [recent, sets, exercises] = await Promise.all([
-      svc.workouts.listRecentSessions(200),
+      svc.workouts.listRecentSessions(500),
       svc.workouts.getAllCompletedSetsWithDate(),
       svc.exercises.search({ limit: 1500 }),
     ]);
@@ -73,6 +74,15 @@ export function MuscleRecapScreen() {
     setSessions(recent);
     setAllSets(sets);
     setExerciseMap(map);
+
+    if (!autoPickedRangeRef.current && recent.length > 0) {
+      autoPickedRangeRef.current = true;
+      const s30 = computePeriodComparisonStats(recent, 30);
+      if (s30.workouts === 0) {
+        const s90 = computePeriodComparisonStats(recent, 90);
+        setRangeDays(s90.workouts > 0 ? 90 : null);
+      }
+    }
   }, []);
 
   useFocusEffect(

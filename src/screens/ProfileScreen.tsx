@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Pressable,
@@ -20,6 +20,7 @@ import {
   KeyRound,
   ScanLine,
   Settings,
+  Trash2,
   TrendingUp,
 } from 'lucide-react-native';
 import { getServices } from '../services';
@@ -87,12 +88,13 @@ export function ProfileScreen() {
   const [rangeDays, setRangeDays] = useState<number | null>(30);
   const [progMonths, setProgMonths] = useState<ProgressionWindowMonths>(3);
   const [importing, setImporting] = useState(false);
+  const autoPickedRangeRef = useRef(false);
 
   const load = useCallback(async () => {
     const svc = getServices();
     const [prof, recentSessions, sets, catalog] = await Promise.all([
       svc.profile.getProfile(),
-      svc.workouts.listRecentSessions(120),
+      svc.workouts.listRecentSessions(500),
       svc.workouts.getAllCompletedSetsWithDate(),
       svc.exercises.search({ limit: 1500 }),
     ]);
@@ -102,6 +104,15 @@ export function ProfileScreen() {
     setSessions(recentSessions);
     setAllSets(sets);
     setExerciseMap(map);
+
+    if (!autoPickedRangeRef.current && recentSessions.length > 0) {
+      autoPickedRangeRef.current = true;
+      const s30 = computePeriodComparisonStats(recentSessions, 30);
+      if (s30.workouts === 0) {
+        const s90 = computePeriodComparisonStats(recentSessions, 90);
+        setRangeDays(s90.workouts > 0 ? 90 : null);
+      }
+    }
   }, []);
 
   useFocusEffect(
@@ -163,6 +174,26 @@ export function ProfileScreen() {
     } finally {
       setImporting(false);
     }
+  };
+
+  const handleResetHevy = () => {
+    Alert.alert(
+      'Elimina log importati da Hevy',
+      'Vuoi eliminare tutte le sessioni importate da Hevy? Gli allenamenti registrati manualmente resteranno intatti.',
+      [
+        { text: 'Annulla', style: 'cancel' },
+        {
+          text: 'Elimina',
+          style: 'destructive',
+          onPress: async () => {
+            const deleted = await getServices().workouts.deleteHevyImportedSessions();
+            autoPickedRangeRef.current = false;
+            await load();
+            Alert.alert('Completato', `Eliminate ${deleted} sessioni importate da Hevy.`);
+          },
+        },
+      ]
+    );
   };
 
   return (
@@ -374,6 +405,13 @@ export function ProfileScreen() {
               loading={importing}
               onPress={handleImportHevy}
               icon={<FileSpreadsheet size={17} color={colors.onAccent} />}
+            />
+            <TactileButton
+              label="Elimina log importati da Hevy"
+              variant="danger"
+              compact
+              onPress={handleResetHevy}
+              icon={<Trash2 size={15} color={colors.danger} />}
             />
           </SurfaceCard>
 
