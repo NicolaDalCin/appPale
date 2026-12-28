@@ -10,6 +10,7 @@ import {
   computePeriodComparisonStats,
   computeRadarMuscleDistribution,
   type HistoricalSetEntry,
+  type MuscleProgressionRow,
   type ProgressionWindowMonths,
 } from '../services/analytics/progressionEngine';
 import type { Exercise, WorkoutSession } from '../types/models';
@@ -17,6 +18,7 @@ import { formatDurationHuman } from '../utils/exifDate';
 import { colors, radii, spacing, typography } from '../theme/tokens';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { MuscleRadarChart } from '../components/charts/MuscleRadarChart';
+import { ProgressionBreakdownModal } from '../components/analytics/ProgressionBreakdownModal';
 import type { RootStackParamList } from '../navigation/types';
 
 type NavT = NativeStackNavigationProp<RootStackParamList>;
@@ -59,7 +61,7 @@ export function MuscleRecapScreen() {
   const [exerciseMap, setExerciseMap] = useState<Map<string, Exercise>>(new Map());
   const [rangeDays, setRangeDays] = useState<number | null>(30);
   const [progMonths, setProgMonths] = useState<ProgressionWindowMonths>(3);
-  const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
+  const [selectedProgRow, setSelectedProgRow] = useState<MuscleProgressionRow | null>(null);
   const autoPickedRangeRef = useRef(false);
 
   const load = useCallback(async () => {
@@ -67,7 +69,7 @@ export function MuscleRecapScreen() {
     const [recent, sets, exercises] = await Promise.all([
       svc.workouts.listRecentSessions(500),
       svc.workouts.getAllCompletedSetsWithDate(),
-      svc.exercises.search({ limit: 1500 }),
+      svc.exercises.search({ limit: 2000 }),
     ]);
     const map = new Map<string, Exercise>();
     for (const ex of exercises) map.set(ex.id, ex);
@@ -178,35 +180,38 @@ export function MuscleRecapScreen() {
           </View>
 
           {progressionRows.length === 0 ? (
-            <Text style={styles.emptySmall}>Completa almeno 2 sedute per esercizio.</Text>
+            <Text style={styles.emptySmall}>
+              Nessun distretto con almeno 2 sedute nel periodo.
+            </Text>
           ) : (
             <View style={styles.progList}>
               {progressionRows.map((row) => {
                 const positive = row.deltaPct >= 0;
                 const widthPct = Math.min(100, Math.max(8, (Math.abs(row.deltaPct) / maxAbsPct) * 100));
-                const isOpen = expandedGroup === row.group;
                 return (
-                  <View key={row.group} style={styles.progItem}>
-                    <Pressable
-                      onPress={() =>
-                        setExpandedGroup((curr) => (curr === row.group ? null : row.group))
-                      }
-                      style={styles.progTop}
-                    >
+                  <Pressable
+                    key={row.group}
+                    onPress={() => setSelectedProgRow(row)}
+                    style={({ pressed }) => [styles.progItem, pressed && { opacity: 0.78 }]}
+                  >
+                    <View style={styles.progTop}>
                       <View style={styles.progLeft}>
                         <View style={[styles.dot, { backgroundColor: row.color }]} />
                         <Text style={styles.progName}>{row.label}</Text>
                       </View>
-                      <Text
-                        style={[
-                          styles.progDelta,
-                          { color: positive ? colors.accent : colors.danger },
-                        ]}
-                      >
-                        {positive ? '+' : ''}
-                        {row.deltaPct.toFixed(1)}%
-                      </Text>
-                    </Pressable>
+                      <View style={styles.progRight}>
+                        <Text
+                          style={[
+                            styles.progDelta,
+                            { color: positive ? colors.accent : colors.danger },
+                          ]}
+                        >
+                          {positive ? '+' : ''}
+                          {row.deltaPct.toFixed(1)}%
+                        </Text>
+                        <ChevronRight size={15} color={colors.textMuted} />
+                      </View>
+                    </View>
                     <View style={styles.track}>
                       <View
                         style={[
@@ -215,40 +220,23 @@ export function MuscleRecapScreen() {
                         ]}
                       />
                     </View>
-                    {isOpen ? (
-                      <View style={styles.breakdown}>
-                        {row.exerciseBreakdown.map((ex) => (
-                          <Pressable
-                            key={ex.exerciseId}
-                            onPress={() =>
-                              nav.navigate('ExerciseDetail', { exerciseId: ex.exerciseId })
-                            }
-                            style={styles.breakRow}
-                          >
-                            <Text style={styles.breakName} numberOfLines={1}>
-                              {ex.exerciseName}
-                            </Text>
-                            <Text
-                              style={[
-                                styles.breakPct,
-                                { color: ex.deltaPct >= 0 ? colors.accent : colors.danger },
-                              ]}
-                            >
-                              {ex.deltaPct >= 0 ? '+' : ''}
-                              {ex.deltaPct.toFixed(1)}%
-                            </Text>
-                            <ChevronRight size={14} color={colors.textMuted} />
-                          </Pressable>
-                        ))}
-                      </View>
-                    ) : null}
-                  </View>
+                  </Pressable>
                 );
               })}
             </View>
           )}
         </SurfaceCard>
       </ScrollView>
+
+      <ProgressionBreakdownModal
+        row={selectedProgRow}
+        windowLabel={`${progMonths}M`}
+        onClose={() => setSelectedProgRow(null)}
+        onPressExercise={(exerciseId) => {
+          setSelectedProgRow(null);
+          nav.navigate('ExerciseDetail', { exerciseId });
+        }}
+      />
     </SafeAreaView>
   );
 }
@@ -344,6 +332,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
+  },
+  progRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
   dot: {
     width: 9,

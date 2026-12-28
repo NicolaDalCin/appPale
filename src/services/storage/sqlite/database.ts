@@ -57,6 +57,21 @@ async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
   } catch {
     // Colonna già presente
   }
+  try {
+    await db.execAsync("ALTER TABLE user_profile ADD COLUMN default_gym_name TEXT NOT NULL DEFAULT '';");
+  } catch {
+    // Colonna già presente
+  }
+  try {
+    await db.execAsync("ALTER TABLE workout_sessions ADD COLUMN gym_name TEXT NOT NULL DEFAULT '';");
+  } catch {
+    // Colonna già presente
+  }
+  try {
+    await db.execAsync('ALTER TABLE workout_sessions ADD COLUMN exclude_from_1rm INTEGER NOT NULL DEFAULT 0;');
+  } catch {
+    // Colonna già presente
+  }
 
   // Inserimento idempotente esercizi moderni mancanti da free-exercise-db
   for (const ex of CUSTOM_SEED_EXERCISES) {
@@ -206,6 +221,7 @@ async function createSchema(db: SQLite.SQLiteDatabase): Promise<void> {
       display_name TEXT NOT NULL,
       username TEXT NOT NULL,
       friend_code TEXT NOT NULL,
+      default_gym_name TEXT NOT NULL DEFAULT '',
       goal_calories INTEGER NOT NULL DEFAULT 2400,
       goal_protein_g INTEGER NOT NULL DEFAULT 165,
       goal_carbs_g INTEGER NOT NULL DEFAULT 260,
@@ -266,7 +282,9 @@ async function createSchema(db: SQLite.SQLiteDatabase): Promise<void> {
       finished_at TEXT,
       duration_sec INTEGER NOT NULL DEFAULT 0,
       total_volume_kg INTEGER NOT NULL DEFAULT 0,
-      notes TEXT NOT NULL DEFAULT ''
+      notes TEXT NOT NULL DEFAULT '',
+      gym_name TEXT NOT NULL DEFAULT '',
+      exclude_from_1rm INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_sessions_finished ON workout_sessions(finished_at);
 

@@ -123,3 +123,40 @@ test('computeMuscleProgression uses ONLY primary muscle and moving average absor
   // Moving avg of last 3 = (112+112+98)/3 = 107.3 -> +7.3% even though yesterday was 98!
   assert.ok(prog[0].deltaPct > 6.5 && prog[0].deltaPct < 8.0, `unexpected deltaPct: ${prog[0].deltaPct}`);
 });
+
+test('computeMuscleProgression applies strict temporal filter, primary-only rule, arithmetic mean %, gym separation and excludeFrom1RM', () => {
+  const lookup = new Map([
+    ['bench', { name: 'Bench Press', primaryMuscles: ['chest'] }],
+    ['fly', { name: 'Dumbbell Fly', primaryMuscles: ['chest'] }],
+    ['squat', { name: 'Squat', primaryMuscles: ['quadriceps'] }],
+  ]);
+  const now = new Date('2026-12-27T12:00:00Z');
+
+  const sets: HistoricalSetEntry[] = [
+    // Squat trained only >3 months ago -> MUST NOT appear in 1M
+    makeSet({ sessionId: 'sq1', sessionDate: '2026-08-10T10:00:00Z', exerciseId: 'squat', weightKg: 80, reps: 1, gymName: 'McFIT' }),
+    makeSet({ sessionId: 'sq2', sessionDate: '2026-09-10T10:00:00Z', exerciseId: 'squat', weightKg: 130, reps: 1, gymName: 'McFIT' }),
+    // Chest Exercise A (McFIT): 100 -> 110 (+10%) with 2 sessions in 1M
+    makeSet({ sessionId: 'b1', sessionDate: '2026-12-05T10:00:00Z', exerciseId: 'bench', weightKg: 100, reps: 1, gymName: 'McFIT' }),
+    makeSet({ sessionId: 'b2', sessionDate: '2026-12-20T10:00:00Z', exerciseId: 'bench', weightKg: 110, reps: 1, gymName: 'McFIT' }),
+    // Chest Exercise A excluded session (travel gym outlier) -> MUST be ignored
+    makeSet({ sessionId: 'b_excl', sessionDate: '2026-12-25T10:00:00Z', exerciseId: 'bench', weightKg: 40, reps: 1, gymName: 'McFIT', excludeFrom1RM: true }),
+    // Chest Exercise A at FitUp (only 1 session) -> MUST NOT mix with McFIT
+    makeSet({ sessionId: 'b_fitup', sessionDate: '2026-12-26T10:00:00Z', exerciseId: 'bench', weightKg: 50, reps: 1, gymName: 'FitUp' }),
+    // Chest Exercise B (McFIT): 20 -> 20 (0%) across 3 sessions in 1M
+    makeSet({ sessionId: 'f1', sessionDate: '2026-12-06T10:00:00Z', exerciseId: 'fly', weightKg: 20, reps: 1, gymName: 'McFIT' }),
+    makeSet({ sessionId: 'f2', sessionDate: '2026-12-13T10:00:00Z', exerciseId: 'fly', weightKg: 20, reps: 1, gymName: 'McFIT' }),
+    makeSet({ sessionId: 'f3', sessionDate: '2026-12-21T10:00:00Z', exerciseId: 'fly', weightKg: 20, reps: 1, gymName: 'McFIT' }),
+  ];
+
+  const prog1M = computeMuscleProgression(sets, lookup, 1, now);
+  // Only chest should appear (quadriceps hidden, shoulders/triceps never polluted by bench)
+  assert.equal(prog1M.length, 1);
+  assert.equal(prog1M[0].group, 'chest');
+  assert.equal(prog1M[0].exercisesCount, 2);
+  // Wait: bench smoothed values: idx0=100, idx1=(100+110)/2=105 -> +5.0%
+  // fly smoothed values: 20, 20, 20 -> 0.0%
+  // Arithmetic mean of per-exercise % = (5.0 + 0.0) / 2 = 2.5%
+  assert.equal(prog1M[0].deltaPct, 2.5);
+  assert.equal(prog1M[0].exerciseBreakdown[0].gymName, 'McFIT');
+});

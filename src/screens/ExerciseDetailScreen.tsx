@@ -6,6 +6,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -114,6 +115,8 @@ export function ExerciseDetailScreen() {
   const [editingSess, setEditingSess] = useState<ExerciseSessionLog | null>(null);
   const [editDate, setEditDate] = useState('');
   const [editTitle, setEditTitle] = useState('');
+  const [editGymName, setEditGymName] = useState('');
+  const [editExclude1RM, setEditExclude1RM] = useState(false);
   const [editSets, setEditSets] = useState<EditableSetRow[]>([]);
   const [savingLog, setSavingLog] = useState(false);
 
@@ -184,6 +187,8 @@ export function ExerciseDetailScreen() {
     setEditingSess(sess);
     setEditDate(sess.dateKey);
     setEditTitle(sess.sessionName);
+    setEditGymName(sess.gymName ?? '');
+    setEditExclude1RM(Boolean(sess.excludeFrom1RM));
     setEditSets(
       sess.sets.map((s) => ({
         id: s.setId,
@@ -238,6 +243,8 @@ export function ExerciseDetailScreen() {
         {
           dateKey: editDate.trim(),
           sessionName: editTitle.trim() || editingSess.sessionName,
+          gymName: editGymName.trim(),
+          excludeFrom1RM: editExclude1RM,
           sets: parsedSets,
         }
       );
@@ -506,6 +513,20 @@ export function ExerciseDetailScreen() {
                       <Text style={styles.tooltipVal}>{selectedMetricVal}</Text>
                       <Text style={styles.tooltipAvg}>Media 3 sed.: {selectedAvgVal}</Text>
                     </View>
+                    {selectedSession.gymName || selectedSession.excludeFrom1RM ? (
+                      <View style={styles.badgeLine}>
+                        {selectedSession.gymName ? (
+                          <View style={styles.gymBadge}>
+                            <Text style={styles.gymBadgeTxt}>{selectedSession.gymName}</Text>
+                          </View>
+                        ) : null}
+                        {selectedSession.excludeFrom1RM ? (
+                          <View style={styles.exclBadge}>
+                            <Text style={styles.exclBadgeTxt}>Esclusa da 1RM</Text>
+                          </View>
+                        ) : null}
+                      </View>
+                    ) : null}
                   </View>
                   <Pressable
                     onPress={() => openEditSession(selectedSession)}
@@ -569,11 +590,25 @@ export function ExerciseDetailScreen() {
                         ]}
                       >
                         <View style={styles.sessTop}>
-                          <View style={{ flex: 1 }}>
+                          <View style={{ flex: 1, gap: 3 }}>
                             <Text style={styles.sessDate}>{formatItalianDate(sess.dateKey)}</Text>
                             <Text style={styles.sessName} numberOfLines={1}>
                               {sess.sessionName}
                             </Text>
+                            {sess.gymName || sess.excludeFrom1RM ? (
+                              <View style={styles.badgeLine}>
+                                {sess.gymName ? (
+                                  <View style={styles.gymBadge}>
+                                    <Text style={styles.gymBadgeTxt}>{sess.gymName}</Text>
+                                  </View>
+                                ) : null}
+                                {sess.excludeFrom1RM ? (
+                                  <View style={styles.exclBadge}>
+                                    <Text style={styles.exclBadgeTxt}>Esclusa da 1RM</Text>
+                                  </View>
+                                ) : null}
+                              </View>
+                            ) : null}
                           </View>
                           <View style={styles.sessTotals}>
                             <Text style={styles.sessE1}>1RM {sess.bestE1RM} kg</Text>
@@ -715,6 +750,27 @@ export function ExerciseDetailScreen() {
                     placeholderTextColor={colors.textMuted}
                   />
                 </View>
+              </View>
+
+              <View style={{ gap: 4 }}>
+                <Text style={styles.fieldLbl}>Palestra</Text>
+                <TextInput
+                  style={styles.fieldInput}
+                  value={editGymName}
+                  onChangeText={setEditGymName}
+                  placeholder="Es. McFIT, FitUp"
+                  placeholderTextColor={colors.textMuted}
+                />
+              </View>
+
+              <View style={styles.toggleRow}>
+                <Text style={styles.toggleLbl}>Escludi dal calcolo 1RM</Text>
+                <Switch
+                  value={editExclude1RM}
+                  onValueChange={setEditExclude1RM}
+                  trackColor={{ false: colors.surface3, true: colors.warning }}
+                  thumbColor={colors.textPrimary}
+                />
               </View>
 
               <View style={styles.scaleBar}>
@@ -1350,6 +1406,48 @@ const styles = StyleSheet.create({
     minHeight: 44,
     fontSize: 14,
     fontVariant: ['tabular-nums'],
+  },
+  badgeLine: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 5,
+    marginTop: 2,
+  },
+  gymBadge: {
+    backgroundColor: colors.secondaryMuted,
+    borderRadius: radii.sm,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+  },
+  gymBadgeTxt: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: colors.secondary,
+  },
+  exclBadge: {
+    backgroundColor: 'rgba(245, 158, 11, 0.16)',
+    borderRadius: radii.sm,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+  },
+  exclBadgeTxt: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: colors.warning,
+  },
+  toggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.surface2,
+    borderRadius: radii.control,
+    paddingHorizontal: spacing.md,
+    minHeight: 46,
+  },
+  toggleLbl: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.textPrimary,
   },
   scaleBar: {
     flexDirection: 'row',

@@ -240,6 +240,87 @@ export function getRawMusclesForGroup(groupId: MuscleGroupId): string[] {
 }
 
 /**
+ * Normalizza un nome/sinonimo di attrezzatura (IT/EN) nell'ID canonico di EQUIPMENT_FILTER_CARDS.
+ */
+export function canonicalizeEquipment(raw?: string | null): string {
+  const n = (raw ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!n) return 'other';
+  if (/\b(bilanciere|barbell|e-z curl bar|ez curl bar|ez bar|ez-bar|e-z|bb)\b/.test(n)) {
+    return 'barbell';
+  }
+  if (/\b(manubri|manubrio|dumbbell|dumbbells|db)\b/.test(n)) {
+    return 'dumbbell';
+  }
+  if (/\b(cavo|cavi|cable|cables|pulley|corda|rope)\b/.test(n)) {
+    return 'cable';
+  }
+  if (/\b(macchina|macchinario|machine|multipower|smith|smith machine|pec deck|leg press|hack squat|pendulum)\b/.test(n)) {
+    return 'machine';
+  }
+  if (/\b(band|bands|banda|bande|elastico|elastici|fascia di resistenza|resistance band|resistance bands)\b/.test(n)) {
+    return 'bands';
+  }
+  if (/\b(kettlebell|kettlebells|kb)\b/.test(n)) {
+    return 'kettlebells';
+  }
+  if (/\b(disco|dischi|plate|plates|piastra)\b/.test(n)) {
+    return 'plate';
+  }
+  if (/\b(trx|sospensione|suspension|fasce di sospensione|anelli|rings)\b/.test(n)) {
+    return 'suspension';
+  }
+  if (/\b(corpo libero|body only|bodyweight|nessuna|none)\b/.test(n)) {
+    return 'body only';
+  }
+  return 'other';
+}
+
+/**
+ * Estrae l'attrezzatura dal titolo di un esercizio, dando massima priorità
+ * ai segmenti tra parentesi (es. "(Manubrio)", "(Macchina)", "(Cavo)", "(Banda)", "(Multipower)").
+ * Restituisce `null` se non è presente alcuna indicazione esplicita di attrezzatura.
+ */
+export function extractEquipmentFromTitle(title: string): string | null {
+  const parenRegex = /\(([^)]+)\)/g;
+  let match: RegExpExecArray | null;
+  while ((match = parenRegex.exec(title)) !== null) {
+    const inside = match[1]?.trim();
+    if (!inside) continue;
+    const mapped = canonicalizeEquipment(inside);
+    if (mapped !== 'other') {
+      return mapped;
+    }
+  }
+
+  const n = title
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  if (/\b(cavo|cavi|cable|pulley|rope|corda)\b/.test(n)) return 'cable';
+  if (/\b(manubri|manubrio|dumbbell|dumbbells|db)\b/.test(n)) return 'dumbbell';
+  if (/\b(bilanciere|barbell|ez bar|ez-bar|e-z|bb)\b/.test(n)) return 'barbell';
+  if (/\b(kettlebell|kettlebells|kb)\b/.test(n)) return 'kettlebells';
+  if (/\b(band|bands|banda|bande|elastico|elastici|fascia di resistenza)\b/.test(n)) return 'bands';
+  if (/\b(trx|sospensione|suspension|anelli|rings)\b/.test(n)) return 'suspension';
+  if (/\b(disco|dischi|plate|piastra)\b/.test(n)) return 'plate';
+  if (/\b(corpo libero|bodyweight|pull-?up|chin-?up|trazioni|push-?up|piegamenti|plank|dip)\b/.test(n)) {
+    return 'body only';
+  }
+  if (/\b(macchina|macchinario|machine|smith|multipower|pec deck|leg press|hack squat|pendulum)\b/.test(n)) {
+    return 'machine';
+  }
+  return null;
+}
+
+/**
  * Classificazione intelligente IT/EN del muscolo primario e attrezzatura dal nome esercizio.
  * Ordine critico: Spalle viene controllato PRIMA di Dorsali (`lat`) così "Alzate Laterali"
  * non viene mai classificato come `lats`.
@@ -255,19 +336,8 @@ export function inferMuscleAndEquipmentFromName(title: string): {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
 
-  // Attrezzatura
-  let equipment = 'machine';
-  if (/\b(cavo|cavi|cable|pulley|rope|corda)\b/.test(n)) equipment = 'cable';
-  else if (/\b(manubri|manubrio|dumbbell|db)\b/.test(n)) equipment = 'dumbbell';
-  else if (/\b(bilanciere|barbell|ez bar|ez-bar|e-z|bb)\b/.test(n)) equipment = 'barbell';
-  else if (/\b(kettlebell|kb)\b/.test(n)) equipment = 'kettlebells';
-  else if (/\b(band|bands|elastico|elastici|fascia di resistenza)\b/.test(n)) equipment = 'bands';
-  else if (/\b(trx|sospensione|suspension|anelli|rings)\b/.test(n)) equipment = 'suspension';
-  else if (/\b(disco|plate|piastra)\b/.test(n)) equipment = 'plate';
-  else if (/\b(corpo libero|bodyweight|pull-?up|chin-?up|trazioni|push-?up|piegamenti|plank|dip)\b/.test(n))
-    equipment = 'body only';
-  else if (/\b(macchina|macchinario|machine|smith|multipower|pec deck|leg press|hack squat|pendulum)\b/.test(n))
-    equipment = 'machine';
+  // Attrezzatura (priorità esplicita alle parentesi nel titolo)
+  const equipment = extractEquipmentFromTitle(title) ?? 'machine';
 
   // 1) Spalle (PRIMA di lats per evitare match di "lat" dentro "laterali"!)
   if (

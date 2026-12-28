@@ -9,13 +9,18 @@ import {
   analyzeForceCurve,
   getForceProfileBias,
 } from '../src/services/biomechanics/biomechanicsEngine.ts';
-import { inferMuscleAndEquipmentFromName } from '../src/utils/muscles.ts';
+import {
+  extractEquipmentFromTitle,
+  inferMuscleAndEquipmentFromName,
+} from '../src/utils/muscles.ts';
 import {
   computePeriodComparisonStats,
   computeRadarMuscleDistribution,
   type HistoricalSetEntry,
 } from '../src/services/analytics/progressionEngine.ts';
 import {
+  buildExerciseUniqueKey,
+  findMatchingExercise,
   parseCsvRows,
   parseHevyCsv,
   parseHevyDate,
@@ -376,4 +381,49 @@ test('bicep curl variants have distinct biomechanical force curves and profile b
   );
   assert.notEqual(preacher.peakProgressPct, standing.peakProgressPct);
   assert.notEqual(spider.peakProgressPct, preacher.peakProgressPct);
+});
+
+test('findMatchingExercise never merges exercises with different equipment or parenthesized modifiers', () => {
+  const mk = (id: string, name: string, equipment: string) => ({
+    id,
+    name,
+    force: 'push',
+    level: 'intermediate',
+    mechanic: 'isolation',
+    equipment,
+    primaryMuscles: ['chest'],
+    secondaryMuscles: [],
+    instructions: [],
+    category: 'strength',
+    images: [],
+    isCustom: true,
+  });
+
+  const crociDb = mk('ex_db', 'Croci (Manubrio)', 'dumbbell');
+  const crociMac = mk('ex_mac', 'Croci (Macchina)', 'machine');
+  const pancaMulti = mk('ex_mp', 'Panca Inclinata (Multipower)', 'machine');
+
+  assert.equal(findMatchingExercise('Croci (Macchina)', [crociDb]), null);
+  assert.equal(findMatchingExercise('Croci (Cavo)', [crociDb, crociMac]), null);
+  assert.equal(findMatchingExercise('Croci (Manubrio)', [crociDb, crociMac])?.id, 'ex_db');
+  assert.equal(findMatchingExercise('Croci (Macchina)', [crociDb, crociMac])?.id, 'ex_mac');
+
+  assert.equal(findMatchingExercise('Panca Inclinata (Manubrio)', [pancaMulti]), null);
+  assert.equal(findMatchingExercise('Panca Inclinata (Bilanciere)', [pancaMulti]), null);
+  assert.equal(findMatchingExercise('Panca Inclinata (Multipower)', [pancaMulti])?.id, 'ex_mp');
+
+  assert.equal(extractEquipmentFromTitle('Alzate Laterali (Banda)'), 'bands');
+  assert.equal(extractEquipmentFromTitle('Croci (Manubrio)'), 'dumbbell');
+  assert.equal(extractEquipmentFromTitle('Croci (Macchina)'), 'machine');
+  assert.equal(extractEquipmentFromTitle('Panca Inclinata (Multipower)'), 'machine');
+  assert.equal(inferMuscleAndEquipmentFromName('Alzate Laterali (Banda)').equipment, 'bands');
+
+  assert.notEqual(
+    buildExerciseUniqueKey('Croci (Manubrio)', 'dumbbell'),
+    buildExerciseUniqueKey('Croci (Macchina)', 'machine')
+  );
+  assert.notEqual(
+    buildExerciseUniqueKey('Croci (Cavo)', 'cable'),
+    buildExerciseUniqueKey('Croci (Macchina)', 'machine')
+  );
 });

@@ -76,6 +76,8 @@ export interface WorkoutSession {
   durationSec: number;
   totalVolumeKg: number;
   notes: string;
+  gymName?: string;
+  excludeFrom1RM?: boolean;
   sets: WorkoutSet[];
 }
 
@@ -282,6 +284,7 @@ export interface UserProfile {
   displayName: string;
   username: string;
   friendCode: string;
+  defaultGymName: string;
   goals: NutritionGoals;
   privacy: PrivacySettings;
   createdAt: string;

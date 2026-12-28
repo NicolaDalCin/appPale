@@ -71,9 +71,21 @@ export function WorkoutDetailScreen() {
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={styles.headerBlock}>
           <Text style={styles.title}>{session.name}</Text>
-          <Text style={styles.date}>
-            {formatItalianDate((session.finishedAt ?? session.startedAt).slice(0, 10))}
-          </Text>
+          <View style={styles.metaLine}>
+            <Text style={styles.date}>
+              {formatItalianDate((session.finishedAt ?? session.startedAt).slice(0, 10))}
+            </Text>
+            {session.gymName ? (
+              <View style={styles.gymBadge}>
+                <Text style={styles.gymTxt}>{session.gymName}</Text>
+              </View>
+            ) : null}
+            {session.excludeFrom1RM ? (
+              <View style={styles.exclBadge}>
+                <Text style={styles.exclTxt}>Esclusa da 1RM</Text>
+              </View>
+            ) : null}
+          </View>
         </View>
 
         <View style={styles.kpiRow}>
@@ -164,6 +176,34 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: colors.textMuted,
     fontVariant: ['tabular-nums'],
+  },
+  metaLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  gymBadge: {
+    backgroundColor: colors.secondaryMuted,
+    borderRadius: radii.sm,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  gymTxt: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.secondary,
+  },
+  exclBadge: {
+    backgroundColor: 'rgba(245, 158, 11, 0.16)',
+    borderRadius: radii.sm,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  exclTxt: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.warning,
   },
   kpiRow: {
     flexDirection: 'row',

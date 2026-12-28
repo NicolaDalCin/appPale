@@ -48,6 +48,8 @@ interface SessionRow {
   duration_sec: number;
   total_volume_kg: number;
   notes: string;
+  gym_name?: string;
+  exclude_from_1rm?: number;
 }
 
 interface SetRow {
@@ -203,14 +205,18 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
     const sessionId = createId('ws');
     const startedAt = new Date().toISOString();
     const name = customName?.trim() || template?.name || 'Allenamento Libero';
+    const profRow = await this.db.getFirstAsync<{ default_gym_name?: string }>(
+      "SELECT default_gym_name FROM user_profile WHERE id = 'local_user'"
+    );
+    const gymName = profRow?.default_gym_name?.trim() ?? '';
     const sets: WorkoutSet[] = [];
 
     await this.db.withTransactionAsync(async () => {
       await this.db.runAsync(
         `INSERT INTO workout_sessions
-          (id, template_id, name, started_at, finished_at, duration_sec, total_volume_kg, notes)
-         VALUES (?, ?, ?, ?, NULL, 0, 0, '')`,
-        [sessionId, template?.id ?? null, name, startedAt]
+          (id, template_id, name, started_at, finished_at, duration_sec, total_volume_kg, notes, gym_name, exclude_from_1rm)
+         VALUES (?, ?, ?, ?, NULL, 0, 0, '', ?, 0)`,
+        [sessionId, template?.id ?? null, name, startedAt, gymName]
       );
 
       if (template) {
@@ -262,6 +268,8 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
       durationSec: 0,
       totalVolumeKg: 0,
       notes: '',
+      gymName,
+      excludeFrom1RM: false,
       sets,
     };
   }
@@ -414,6 +422,8 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
       session_id: string;
       session_name: string;
       session_date: string;
+      gym_name: string;
+      exclude_from_1rm: number;
       exercise_id: string;
       exercise_name: string;
       set_number: number;
@@ -423,6 +433,7 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
       is_failure: number;
     }>(
       `SELECT ws.id, ws.session_id, sess.name as session_name, COALESCE(sess.started_at, sess.finished_at) as session_date,
+              COALESCE(sess.gym_name, '') as gym_name, COALESCE(sess.exclude_from_1rm, 0) as exclude_from_1rm,
               ws.exercise_id, ws.exercise_name, ws.set_number, ws.weight_kg, ws.reps, ws.rpe, ws.is_failure
        FROM workout_sets ws
        JOIN workout_sessions sess ON sess.id = ws.session_id
@@ -435,6 +446,8 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
       sessionId: r.session_id,
       sessionName: r.session_name,
       sessionDate: r.session_date,
+      gymName: r.gym_name,
+      excludeFrom1RM: r.exclude_from_1rm === 1,
       exerciseId: r.exercise_id,
       exerciseName: r.exercise_name,
       setNumber: r.set_number,
@@ -451,6 +464,8 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
       session_id: string;
       session_name: string;
       session_date: string;
+      gym_name: string;
+      exclude_from_1rm: number;
       exercise_id: string;
       exercise_name: string;
       set_number: number;
@@ -460,6 +475,7 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
       is_failure: number;
     }>(
       `SELECT ws.id, ws.session_id, sess.name as session_name, COALESCE(sess.started_at, sess.finished_at) as session_date,
+              COALESCE(sess.gym_name, '') as gym_name, COALESCE(sess.exclude_from_1rm, 0) as exclude_from_1rm,
               ws.exercise_id, ws.exercise_name, ws.set_number, ws.weight_kg, ws.reps, ws.rpe, ws.is_failure
        FROM workout_sets ws
        JOIN workout_sessions sess ON sess.id = ws.session_id
@@ -471,6 +487,8 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
       sessionId: r.session_id,
       sessionName: r.session_name,
       sessionDate: r.session_date,
+      gymName: r.gym_name,
+      excludeFrom1RM: r.exclude_from_1rm === 1,
       exerciseId: r.exercise_id,
       exerciseName: r.exercise_name,
       setNumber: r.set_number,
@@ -536,9 +554,19 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
 
         await this.db.runAsync(
           `INSERT INTO workout_sessions
-            (id, template_id, name, started_at, finished_at, duration_sec, total_volume_kg, notes)
-           VALUES (?, NULL, ?, ?, ?, ?, ?, ?)`,
-          [s.id, s.name, s.startedAt, s.finishedAt, s.durationSec, s.totalVolumeKg, s.notes]
+            (id, template_id, name, started_at, finished_at, duration_sec, total_volume_kg, notes, gym_name, exclude_from_1rm)
+           VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            s.id,
+            s.name,
+            s.startedAt,
+            s.finishedAt,
+            s.durationSec,
+            s.totalVolumeKg,
+            s.notes,
+            s.gymName?.trim() ?? '',
+            s.excludeFrom1RM ? 1 : 0,
+          ]
         );
 
         for (const set of s.sets) {
@@ -576,8 +604,24 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
     );
     const total = countRow?.cnt ?? 0;
     await this.db.withTransactionAsync(async () => {
+      const hevyExRows = await this.db.getAllAsync<{ exercise_id: string }>(
+        "SELECT DISTINCT exercise_id FROM workout_sets WHERE session_id LIKE 'hevy_%'"
+      );
       await this.db.runAsync("DELETE FROM workout_sets WHERE session_id LIKE 'hevy_%'");
       await this.db.runAsync("DELETE FROM workout_sessions WHERE id LIKE 'hevy_%'");
+
+      // Rimuove anche eventuali esercizi custom orfani creati dall'importazione Hevy precedente
+      for (const r of hevyExRows) {
+        await this.db.runAsync(
+          `DELETE FROM exercises
+           WHERE id = ?
+             AND is_custom = 1
+             AND NOT EXISTS (SELECT 1 FROM workout_sets WHERE exercise_id = ?)
+             AND NOT EXISTS (SELECT 1 FROM workout_template_exercises WHERE exercise_id = ?)
+             AND NOT EXISTS (SELECT 1 FROM biomechanics_profiles WHERE exercise_id = ?)`,
+          [r.exercise_id, r.exercise_id, r.exercise_id, r.exercise_id]
+        );
+      }
     });
     return total;
   }
@@ -588,6 +632,8 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
     payload: {
       dateKey: string;
       sessionName: string;
+      gymName?: string;
+      excludeFrom1RM?: boolean;
       sets: Array<{ id?: string; weightKg: number; reps: number; rpe: number | null; isFailure: boolean }>;
     }
   ): Promise<void> {
@@ -646,15 +692,28 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
         [sessionId]
       );
 
+      const nextGymName =
+        payload.gymName !== undefined ? payload.gymName.trim() : session.gymName ?? '';
+      const nextExclude =
+        payload.excludeFrom1RM !== undefined
+          ? payload.excludeFrom1RM
+            ? 1
+            : 0
+          : session.excludeFrom1RM
+            ? 1
+            : 0;
+
       await this.db.runAsync(
         `UPDATE workout_sessions
-         SET name = ?, started_at = ?, finished_at = ?, total_volume_kg = ?
+         SET name = ?, started_at = ?, finished_at = ?, total_volume_kg = ?, gym_name = ?, exclude_from_1rm = ?
          WHERE id = ?`,
         [
           payload.sessionName.trim() || session.name,
           newStart.toISOString(),
           newFinish.toISOString(),
           Math.round(volRow?.vol ?? 0),
+          nextGymName,
+          nextExclude,
           sessionId,
         ]
       );
@@ -762,6 +821,8 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
       durationSec: row.duration_sec,
       totalVolumeKg: row.total_volume_kg,
       notes: row.notes,
+      gymName: row.gym_name ?? '',
+      excludeFrom1RM: row.exclude_from_1rm === 1,
       sets: setRows.map(mapSet),
     };
   }

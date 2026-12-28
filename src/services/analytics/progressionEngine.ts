@@ -18,6 +18,8 @@ export interface HistoricalSetEntry {
   sessionId: string;
   sessionName: string;
   sessionDate: string; // ISO string or YYYY-MM-DD
+  gymName?: string;
+  excludeFrom1RM?: boolean;
   exerciseId: string;
   exerciseName: string;
   setNumber: number;
@@ -51,6 +53,8 @@ export interface ExerciseSessionLog {
   sessionId: string;
   sessionName: string;
   dateKey: string; // YYYY-MM-DD
+  gymName?: string;
+  excludeFrom1RM?: boolean;
   maxWeightKg: number;
   totalVolumeKg: number;
   bestSetVolumeKg: number;
@@ -91,6 +95,7 @@ export interface MuscleVolumeSlice {
 export interface ExerciseProgressionItem {
   exerciseId: string;
   exerciseName: string;
+  gymName?: string;
   baselineE1RM: number;
   currentE1RM: number;
   deltaPct: number;
@@ -117,6 +122,16 @@ function round1(val: number): number {
 
 function toDateKey(isoOrDate: string): string {
   return isoOrDate.slice(0, 10);
+}
+
+function subtractMonths(base: Date, months: number): Date {
+  const target = new Date(base);
+  const day = target.getDate();
+  target.setDate(1);
+  target.setMonth(target.getMonth() - months);
+  const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+  target.setDate(Math.min(day, lastDay));
+  return target;
 }
 
 /**
@@ -155,6 +170,8 @@ export function computeExerciseAnalytics(
     sessionId: string;
     sessionName: string;
     dateKey: string;
+    gymName: string;
+    excludeFrom1RM: boolean;
     maxWeightKg: number;
     totalVolumeKg: number;
     bestSetVolumeKg: number;
@@ -183,6 +200,8 @@ export function computeExerciseAnalytics(
       sessionId,
       sessionName: first.sessionName,
       dateKey: toDateKey(first.sessionDate),
+      gymName: first.gymName ?? '',
+      excludeFrom1RM: Boolean(first.excludeFrom1RM),
       maxWeightKg: round1(maxWeightKg),
       totalVolumeKg: Math.round(totalVolumeKg),
       bestSetVolumeKg: Math.round(bestSetVolumeKg),
@@ -204,6 +223,7 @@ export function computeExerciseAnalytics(
   let maxSetVolumeKg = 0;
   let bestE1RM = 0;
   let bestE1RMDate: string | null = null;
+  let latestE1RM = 0;
 
   const sessionsChronological: ExerciseSessionLog[] = rawSessions.map((s, idx) => {
     if (s.maxWeightKg > maxWeightKg) {
@@ -217,9 +237,14 @@ export function computeExerciseAnalytics(
     if (s.bestSetVolumeKg > maxSetVolumeKg) {
       maxSetVolumeKg = s.bestSetVolumeKg;
     }
-    if (s.bestE1RM > bestE1RM) {
-      bestE1RM = s.bestE1RM;
-      bestE1RMDate = s.dateKey;
+    if (!s.excludeFrom1RM) {
+      if (s.bestE1RM > bestE1RM) {
+        bestE1RM = s.bestE1RM;
+        bestE1RMDate = s.dateKey;
+      }
+      if (s.bestE1RM > 0) {
+        latestE1RM = s.bestE1RM;
+      }
     }
 
     return {
@@ -229,11 +254,6 @@ export function computeExerciseAnalytics(
       movingAvgVolumeKg: Math.round(computeMovingAverage(volumes, idx, 3)),
     };
   });
-
-  const latestE1RM =
-    sessionsChronological.length > 0
-      ? sessionsChronological[sessionsChronological.length - 1].bestE1RM
-      : 0;
 
   return {
     exerciseId,
@@ -420,7 +440,10 @@ export function computeMuscleVolumeDistribution(
 /**
  * Calcola quali distretti muscolari sono migliorati di più basandosi SOLO su:
  * 1) 1RM stimato (`e1RM`) con media mobile (ultime 3 sedute) per assorbire giornate di fatica;
- * 2) Distretto PRINCIPALE dell'esercizio (un +5% in panca non influisce sui tricipiti).
+ * 2) Distretto PRINCIPALE dell'esercizio (i secondari non entrano mai nel calcolo 1RM);
+ * 3) Confronto a parità di esercizio E palestra (gymName) escludendo le sedute marcate `excludeFrom1RM`;
+ * 4) Filtro temporale rigoroso: mostra SOLO distretti con almeno 1 esercizio che ha ≥2 sedute valide nel periodo;
+ * 5) Media aritmetica semplice delle variazioni % per singolo esercizio (mai media dei kg grezzi).
  */
 export function computeMuscleProgression(
   sets: HistoricalSetEntry[],
@@ -428,27 +451,42 @@ export function computeMuscleProgression(
   monthsWindow: ProgressionWindowMonths,
   now: Date = new Date()
 ): MuscleProgressionRow[] {
-  const cutoffDate = new Date(now);
-  cutoffDate.setMonth(cutoffDate.getMonth() - monthsWindow);
-  const cutoffKey = cutoffDate.toISOString().slice(0, 10);
+  const nowKey = toDateKey(now.toISOString());
+  const cutoffDate = subtractMonths(now, monthsWindow);
+  const cutoffKey = toDateKey(cutoffDate.toISOString());
+  const graceStartKey = toDateKey(
+    new Date(cutoffDate.getTime() - 21 * 24 * 60 * 60 * 1000).toISOString()
+  );
 
-  // Raggruppa per esercizio -> seduta -> bestE1RM
-  const byExerciseSession = new Map<
+  // Raggruppa per (exerciseId, gymKey) -> seduta -> bestE1RM
+  const byBucketSession = new Map<
     string,
-    Map<string, { dateKey: string; bestE1RM: number; exerciseName: string }>
+    {
+      exerciseId: string;
+      gymName: string;
+      sessions: Map<string, { dateKey: string; bestE1RM: number; exerciseName: string }>;
+    }
   >();
 
   for (const s of sets) {
+    if (s.excludeFrom1RM) continue;
     const e1 = estimateE1RM(s.weightKg, s.reps);
     if (e1 <= 0) continue;
-    if (!byExerciseSession.has(s.exerciseId)) {
-      byExerciseSession.set(s.exerciseId, new Map());
+
+    const cleanGym = (s.gymName ?? '').trim();
+    const bucketKey = `${s.exerciseId}::${cleanGym.toLowerCase()}`;
+    if (!byBucketSession.has(bucketKey)) {
+      byBucketSession.set(bucketKey, {
+        exerciseId: s.exerciseId,
+        gymName: cleanGym,
+        sessions: new Map(),
+      });
     }
-    const sessMap = byExerciseSession.get(s.exerciseId)!;
-    const existing = sessMap.get(s.sessionId);
+    const bucket = byBucketSession.get(bucketKey)!;
+    const existing = bucket.sessions.get(s.sessionId);
     const dateKey = toDateKey(s.sessionDate);
     if (!existing || e1 > existing.bestE1RM) {
-      sessMap.set(s.sessionId, {
+      bucket.sessions.set(s.sessionId, {
         dateKey,
         bestE1RM: e1,
         exerciseName: s.exerciseName,
@@ -461,39 +499,52 @@ export function computeMuscleProgression(
     { items: ExerciseProgressionItem[]; usedFallback: boolean; sessions: number }
   >();
 
-  for (const [exerciseId, sessMap] of byExerciseSession.entries()) {
-    const exMeta = exerciseLookup.get(exerciseId);
-    if (!exMeta) continue;
+  for (const bucket of byBucketSession.values()) {
+    const exMeta = exerciseLookup.get(bucket.exerciseId);
+    if (!exMeta || !exMeta.primaryMuscles?.length) continue;
 
-    const primaryGroup = getPrimaryMuscleGroup(exMeta);
-    const timeline = Array.from(sessMap.values()).sort((a, b) =>
+    // SOLO muscolo primario
+    const primaryGroup = mapRawMuscleToGroup(exMeta.primaryMuscles[0]);
+    const timeline = Array.from(bucket.sessions.values()).sort((a, b) =>
       a.dateKey.localeCompare(b.dateKey)
     );
-    if (timeline.length < 2) continue;
 
-    // Calcola media mobile su 3 sedute per ogni punto
+    const inWindowIndices: number[] = [];
+    for (let i = 0; i < timeline.length; i++) {
+      const dk = timeline[i].dateKey;
+      if (dk >= cutoffKey && dk <= nowKey) {
+        inWindowIndices.push(i);
+      }
+    }
+
+    // Filtro temporale rigoroso: almeno 2 sedute valide effettivamente svolte nella finestra
+    if (inWindowIndices.length < 2) continue;
+
     const rawValues = timeline.map((t) => t.bestE1RM);
     const smoothed = timeline.map((t, idx) => ({
       dateKey: t.dateKey,
       value: computeMovingAverage(rawValues, idx, 3),
     }));
 
-    const currentPoint = smoothed[smoothed.length - 1];
+    const currentIdx = inWindowIndices[inWindowIndices.length - 1];
+    const currentPoint = smoothed[currentIdx];
 
-    // Trova il punto di baseline più vicino prima o al cutoff; altrimenti prima seduta utile
+    // Preferisci una baseline appena precedente al cutoff (entro 21 gg), altrimenti la prima seduta nella finestra
     let baselineIdx = -1;
     let usedFallback = false;
-    for (let i = smoothed.length - 2; i >= 0; i--) {
-      if (smoothed[i].dateKey <= cutoffKey) {
+    for (let i = currentIdx - 1; i >= 0; i--) {
+      const dk = smoothed[i].dateKey;
+      if (dk <= cutoffKey && dk >= graceStartKey) {
         baselineIdx = i;
         break;
       }
     }
     if (baselineIdx === -1) {
-      baselineIdx = 0;
+      baselineIdx = inWindowIndices[0];
       usedFallback = true;
     }
 
+    if (baselineIdx >= currentIdx) continue;
     const baselinePoint = smoothed[baselineIdx];
     if (baselinePoint.value <= 0) continue;
 
@@ -501,36 +552,36 @@ export function computeMuscleProgression(
     const deltaPct = round1((deltaKg / baselinePoint.value) * 100);
 
     const entry: ExerciseProgressionItem = {
-      exerciseId,
+      exerciseId: bucket.exerciseId,
       exerciseName: exMeta.name || timeline[0].exerciseName,
+      gymName: bucket.gymName || undefined,
       baselineE1RM: baselinePoint.value,
       currentE1RM: currentPoint.value,
       deltaPct,
       deltaKg,
-      sessionsCount: timeline.length,
+      sessionsCount: inWindowIndices.length,
     };
 
     const curr = byGroup.get(primaryGroup) ?? { items: [], usedFallback: false, sessions: 0 };
     curr.items.push(entry);
     curr.usedFallback = curr.usedFallback || usedFallback;
-    curr.sessions += timeline.length;
+    curr.sessions += inWindowIndices.length;
     byGroup.set(primaryGroup, curr);
   }
 
   const results: MuscleProgressionRow[] = [];
 
   for (const [group, data] of byGroup.entries()) {
-    const totalWeight = data.items.reduce((acc, it) => acc + it.sessionsCount, 0);
-    const weightedPct =
-      totalWeight > 0
-        ? data.items.reduce((acc, it) => acc + it.deltaPct * it.sessionsCount, 0) / totalWeight
-        : 0;
+    if (data.items.length === 0) continue;
+    // Media aritmetica delle variazioni % per singolo esercizio (mai media dei kg grezzi)
+    const meanPct =
+      data.items.reduce((acc, it) => acc + it.deltaPct, 0) / data.items.length;
     const meta = getMuscleGroupMeta(group);
     results.push({
       group,
       label: meta.label,
       color: meta.color,
-      deltaPct: round1(weightedPct),
+      deltaPct: round1(meanPct),
       exercisesCount: data.items.length,
       sessionsCount: data.sessions,
       usedFallbackWindow: data.usedFallback,

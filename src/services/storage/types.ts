@@ -77,6 +77,8 @@ export interface WorkoutRepository {
     payload: {
       dateKey: string;
       sessionName: string;
+      gymName?: string;
+      excludeFrom1RM?: boolean;
       sets: Array<{ id?: string; weightKg: number; reps: number; rpe: number | null; isFailure: boolean }>;
     }
   ): Promise<void>;
@@ -121,7 +123,9 @@ export interface ProgressRepository {
 
 export interface ProfileRepository {
   getProfile(): Promise<UserProfile>;
-  updateProfile(patch: Partial<Pick<UserProfile, 'displayName' | 'username'>>): Promise<UserProfile>;
+  updateProfile(
+    patch: Partial<Pick<UserProfile, 'displayName' | 'username' | 'defaultGymName'>>
+  ): Promise<UserProfile>;
 }
 
 export interface MediaStorageProvider {

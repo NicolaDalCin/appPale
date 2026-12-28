@@ -1,6 +1,10 @@
 import type { Exercise, WorkoutSession, WorkoutSet } from '../../types/models';
 import { createId } from '../../utils/id';
-import { inferMuscleAndEquipmentFromName } from '../../utils/muscles';
+import {
+  canonicalizeEquipment,
+  extractEquipmentFromTitle,
+  inferMuscleAndEquipmentFromName,
+} from '../../utils/muscles';
 import { classifyMovementPattern } from '../../utils/movementPattern';
 
 export interface HevyImportSummary {
@@ -363,38 +367,115 @@ export function parseHevyCsv(csvText: string): ParsedHevyWorkout[] {
   return workouts;
 }
 
-function normalizeNameForMatch(raw: string): string {
+function normalizeFullExerciseName(raw: string): string {
   return raw
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .replace(/\([^)]*\)/g, ' ')
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
+function extractParenthesizedTags(raw: string): string[] {
+  const tags: string[] = [];
+  const regex = /\(([^)]+)\)/g;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(raw)) !== null) {
+    const norm = normalizeFullExerciseName(m[1] ?? '');
+    if (norm) tags.push(norm);
+  }
+  return tags;
+}
+
+const EQUIPMENT_TOKENS = new Set([
+  'barbell',
+  'bilanciere',
+  'dumbbell',
+  'manubrio',
+  'manubri',
+  'cable',
+  'cavo',
+  'cavi',
+  'pulley',
+  'machine',
+  'macchina',
+  'macchinario',
+  'band',
+  'bands',
+  'banda',
+  'bande',
+  'elastico',
+  'kettlebell',
+  'kettlebells',
+  'plate',
+  'disco',
+  'suspension',
+  'sospensione',
+  'bodyweight',
+  'corpo',
+  'libero',
+]);
+
+/**
+ * Chiave univoca esercizio = nome completo normalizzato (conservando ciò che è tra parentesi)
+ * + attrezzatura canonica. Evita fusioni tra es. "Croci (Manubrio)" e "Croci (Macchina)".
+ */
+export function buildExerciseUniqueKey(name: string, equipment?: string | null): string {
+  const eq = canonicalizeEquipment(
+    equipment ?? extractEquipmentFromTitle(name) ?? inferMuscleAndEquipmentFromName(name).equipment
+  );
+  return `${normalizeFullExerciseName(name)}__${eq}`;
+}
+
 export function findMatchingExercise(title: string, catalog: Exercise[]): Exercise | null {
   const exact = title.trim().toLowerCase();
-  const cleanTitle = normalizeNameForMatch(title);
+  const fullNorm = normalizeFullExerciseName(title);
+  const incomingEquip = extractEquipmentFromTitle(title);
+  const expectedEquip = canonicalizeEquipment(
+    incomingEquip ?? inferMuscleAndEquipmentFromName(title).equipment
+  );
+  const incomingParens = extractParenthesizedTags(title);
 
-  // 1) match esatto
-  const byExact = catalog.find((e) => e.name.toLowerCase() === exact);
+  const equipmentMatches = (ex: Exercise): boolean => {
+    const exEquip = canonicalizeEquipment(ex.equipment ?? extractEquipmentFromTitle(ex.name));
+    if (incomingEquip != null) {
+      return exEquip === expectedEquip;
+    }
+    return exEquip === expectedEquip || exEquip === 'other';
+  };
+
+  const parenModifiersConflict = (exName: string): boolean => {
+    const exParens = extractParenthesizedTags(exName);
+    if (incomingParens.length === 0 || exParens.length === 0) return false;
+    return !incomingParens.some((t) => exParens.includes(t));
+  };
+
+  // 1) match esatto per nome + stessa attrezzatura
+  const byExact = catalog.find(
+    (e) => e.name.toLowerCase() === exact && equipmentMatches(e)
+  );
   if (byExact) return byExact;
 
-  // 2) match esatto normalizzato (senza "(Barbell)", "(Machine)", ecc.)
-  const byNorm = catalog.find((e) => normalizeNameForMatch(e.name) === cleanTitle);
+  // 2) match esatto normalizzato (mantenendo il contenuto tra parentesi!) + stessa attrezzatura
+  const byNorm = catalog.find(
+    (e) => normalizeFullExerciseName(e.name) === fullNorm && equipmentMatches(e)
+  );
   if (byNorm) return byNorm;
 
-  // 3) token overlap con soglia severa
-  const titleTokens = cleanTitle.split(' ').filter((t) => t.length >= 3);
+  // 3) token overlap molto severo SOLO a parità di attrezzatura e senza conflitti tra parentesi
+  const titleTokens = fullNorm.split(' ').filter((t) => t.length >= 3);
   if (titleTokens.length === 0) return null;
+  const baseTitleTokens = titleTokens.filter((t) => !EQUIPMENT_TOKENS.has(t));
 
   let best: Exercise | null = null;
   let bestScore = 0;
 
   for (const ex of catalog) {
-    const exClean = normalizeNameForMatch(ex.name);
+    if (!equipmentMatches(ex)) continue;
+    if (parenModifiersConflict(ex.name)) continue;
+
+    const exClean = normalizeFullExerciseName(ex.name);
     const exTokens = exClean.split(' ').filter((t) => t.length >= 3);
     if (exTokens.length === 0) continue;
 
@@ -402,6 +483,12 @@ export function findMatchingExercise(title: string, catalog: Exercise[]): Exerci
     for (const t of titleTokens) {
       if (exTokens.includes(t)) overlap += 1;
     }
+
+    if (incomingParens.length > 0 && baseTitleTokens.length > 0) {
+      const hasBaseOverlap = baseTitleTokens.some((t) => exTokens.includes(t));
+      if (!hasBaseOverlap) continue;
+    }
+
     const coverage = overlap / Math.max(titleTokens.length, exTokens.length);
     if (coverage > bestScore) {
       bestScore = coverage;
@@ -409,7 +496,7 @@ export function findMatchingExercise(title: string, catalog: Exercise[]): Exerci
     }
   }
 
-  return bestScore >= 0.78 ? best : null;
+  return bestScore >= 0.85 ? best : null;
 }
 
 export async function importHevyCsvToDatabase(
@@ -420,7 +507,8 @@ export async function importHevyCsvToDatabase(
     importSessionsBulk: (
       sessions: WorkoutSession[]
     ) => Promise<{ imported: number; skippedDuplicates: number; setsImported: number }>;
-  }
+  },
+  options?: { defaultGymName?: string }
 ): Promise<HevyImportSummary> {
   const parsedWorkouts = parseHevyCsv(csvText);
   if (parsedWorkouts.length === 0) {
@@ -431,6 +519,7 @@ export async function importHevyCsvToDatabase(
   const resolvedCache = new Map<string, Exercise>();
   let exercisesMatched = 0;
   let exercisesCreated = 0;
+  const gymName = options?.defaultGymName?.trim() || '';
 
   const sessionsToImport: WorkoutSession[] = [];
 
@@ -440,7 +529,8 @@ export async function importHevyCsvToDatabase(
     const perExerciseCounter = new Map<string, number>();
 
     for (const row of w.rows) {
-      const cacheKey = row.exerciseTitle.toLowerCase();
+      const inferred = inferMuscleAndEquipmentFromName(row.exerciseTitle);
+      const cacheKey = buildExerciseUniqueKey(row.exerciseTitle, inferred.equipment);
       let ex = resolvedCache.get(cacheKey);
       if (!ex) {
         const matched = findMatchingExercise(row.exerciseTitle, catalog);
@@ -448,7 +538,6 @@ export async function importHevyCsvToDatabase(
           ex = matched;
           exercisesMatched += 1;
         } else {
-          const inferred = inferMuscleAndEquipmentFromName(row.exerciseTitle);
           const pattern = classifyMovementPattern({
             name: row.exerciseTitle,
             primaryMuscles: [inferred.muscle],
@@ -502,6 +591,8 @@ export async function importHevyCsvToDatabase(
       durationSec: w.durationSec,
       totalVolumeKg: w.totalVolumeKg,
       notes: w.notes,
+      gymName,
+      excludeFrom1RM: false,
       sets,
     });
   }

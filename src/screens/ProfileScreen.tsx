@@ -5,6 +5,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -29,6 +30,7 @@ import {
   computePeriodComparisonStats,
   computeRadarMuscleDistribution,
   type HistoricalSetEntry,
+  type MuscleProgressionRow,
   type ProgressionWindowMonths,
 } from '../services/analytics/progressionEngine';
 import { importHevyCsvToDatabase } from '../services/import/hevyCsvImporter';
@@ -39,6 +41,7 @@ import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { TactileButton } from '../components/ui/TactileButton';
 import { EmptyState } from '../components/ui/EmptyState';
 import { MuscleRadarChart } from '../components/charts/MuscleRadarChart';
+import { ProgressionBreakdownModal } from '../components/analytics/ProgressionBreakdownModal';
 import { SessionSummaryCard } from '../components/workout/SessionSummaryCard';
 import type { RootStackParamList } from '../navigation/types';
 
@@ -87,6 +90,9 @@ export function ProfileScreen() {
   const [exerciseMap, setExerciseMap] = useState<Map<string, Exercise>>(new Map());
   const [rangeDays, setRangeDays] = useState<number | null>(30);
   const [progMonths, setProgMonths] = useState<ProgressionWindowMonths>(3);
+  const [selectedProgRow, setSelectedProgRow] = useState<MuscleProgressionRow | null>(null);
+  const [gymDraft, setGymDraft] = useState('');
+  const [savingGym, setSavingGym] = useState(false);
   const [importing, setImporting] = useState(false);
   const autoPickedRangeRef = useRef(false);
 
@@ -96,11 +102,12 @@ export function ProfileScreen() {
       svc.profile.getProfile(),
       svc.workouts.listRecentSessions(500),
       svc.workouts.getAllCompletedSetsWithDate(),
-      svc.exercises.search({ limit: 1500 }),
+      svc.exercises.search({ limit: 2000 }),
     ]);
     const map = new Map<string, Exercise>();
     for (const e of catalog) map.set(e.id, e);
     setProfile(prof);
+    setGymDraft(prof.defaultGymName ?? '');
     setSessions(recentSessions);
     setAllSets(sets);
     setExerciseMap(map);
@@ -151,11 +158,15 @@ export function ProfileScreen() {
       });
 
       const svc = getServices();
-      const summary = await importHevyCsvToDatabase(csvText, {
-        getAllExercises: () => svc.exercises.search({ limit: 2000 }),
-        createCustomExercise: (input) => svc.exercises.createCustom(input),
-        importSessionsBulk: (list) => svc.workouts.importSessionsBulk(list),
-      });
+      const summary = await importHevyCsvToDatabase(
+        csvText,
+        {
+          getAllExercises: () => svc.exercises.search({ limit: 2000 }),
+          createCustomExercise: (input) => svc.exercises.createCustom(input),
+          importSessionsBulk: (list) => svc.workouts.importSessionsBulk(list),
+        },
+        { defaultGymName: profile?.defaultGymName }
+      );
 
       await load();
       const dupMsg =
@@ -173,6 +184,22 @@ export function ProfileScreen() {
       );
     } finally {
       setImporting(false);
+    }
+  };
+
+  const handleSaveGym = async () => {
+    setSavingGym(true);
+    try {
+      const updated = await getServices().profile.updateProfile({ defaultGymName: gymDraft });
+      setProfile(updated);
+      Alert.alert(
+        'Palestra salvata',
+        updated.defaultGymName
+          ? `Palestra predefinita impostata su "${updated.defaultGymName}".`
+          : 'Palestra predefinita rimossa.'
+      );
+    } finally {
+      setSavingGym(false);
     }
   };
 
@@ -320,10 +347,16 @@ export function ProfileScreen() {
               ))}
             </View>
             {progressionRows.length === 0 ? (
-              <Text style={styles.emptySmall}>Nessun dato sufficiente.</Text>
+              <Text style={styles.emptySmall}>
+                Nessun distretto con almeno 2 sedute nel periodo.
+              </Text>
             ) : (
-              progressionRows.slice(0, 6).map((row) => (
-                <View key={row.group} style={styles.progRow}>
+              progressionRows.map((row) => (
+                <Pressable
+                  key={row.group}
+                  onPress={() => setSelectedProgRow(row)}
+                  style={({ pressed }) => [styles.progRow, pressed && { opacity: 0.72 }]}
+                >
                   <View style={[styles.dot, { backgroundColor: row.color }]} />
                   <Text style={styles.progName}>{row.label}</Text>
                   <Text
@@ -335,7 +368,8 @@ export function ProfileScreen() {
                     {row.deltaPct >= 0 ? '+' : ''}
                     {row.deltaPct.toFixed(1)}%
                   </Text>
-                </View>
+                  <ChevronRight size={15} color={colors.textMuted} />
+                </Pressable>
               ))
             )}
           </SurfaceCard>
@@ -396,6 +430,25 @@ export function ProfileScreen() {
       ) : (
         <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
           <SurfaceCard style={styles.card}>
+            <Text style={styles.cardTitle}>Palestra predefinita</Text>
+            <View style={styles.gymInputRow}>
+              <TextInput
+                style={styles.gymInput}
+                value={gymDraft}
+                onChangeText={setGymDraft}
+                placeholder="Es. McFIT, FitUp"
+                placeholderTextColor={colors.textMuted}
+              />
+              <TactileButton
+                label="Salva"
+                compact
+                loading={savingGym}
+                onPress={handleSaveGym}
+              />
+            </View>
+          </SurfaceCard>
+
+          <SurfaceCard style={styles.card}>
             <View style={styles.rowIcon}>
               <FileSpreadsheet size={18} color={colors.accent} />
               <Text style={styles.cardTitle}>Importa da Hevy (CSV)</Text>
@@ -436,6 +489,16 @@ export function ProfileScreen() {
           </View>
         </ScrollView>
       )}
+
+      <ProgressionBreakdownModal
+        row={selectedProgRow}
+        windowLabel={`${progMonths}M`}
+        onClose={() => setSelectedProgRow(null)}
+        onPressExercise={(exerciseId) => {
+          setSelectedProgRow(null);
+          nav.navigate('ExerciseDetail', { exerciseId });
+        }}
+      />
     </SafeAreaView>
   );
 }
@@ -635,5 +698,21 @@ const styles = StyleSheet.create({
   menuSep: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: colors.border,
+  },
+  gymInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  gymInput: {
+    flex: 1,
+    backgroundColor: colors.bg,
+    borderRadius: radii.control,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    color: colors.textPrimary,
+    paddingHorizontal: spacing.md,
+    minHeight: 44,
+    fontSize: 14,
   },
 });

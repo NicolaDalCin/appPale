@@ -31,6 +31,7 @@ export function SettingsScreen() {
   const [openaiKey, setOpenaiKey] = useState('');
   const [displayName, setDisplayName] = useState('Atleta');
   const [username, setUsername] = useState('atleta_iron');
+  const [defaultGymName, setDefaultGymName] = useState('');
   const [goalCal, setGoalCal] = useState('2400');
   const [goalP, setGoalP] = useState('165');
   const [goalC, setGoalC] = useState('260');
@@ -52,6 +53,7 @@ export function SettingsScreen() {
       setOpenaiKey(ai.openaiKey);
       setDisplayName(profile.displayName);
       setUsername(profile.username);
+      setDefaultGymName(profile.defaultGymName ?? '');
       setGoalCal(String(profile.goals.calories));
       setGoalP(String(profile.goals.proteinG));
       setGoalC(String(profile.goals.carbsG));
@@ -66,7 +68,7 @@ export function SettingsScreen() {
       const svc = getServices();
       await Promise.all([
         saveAISettings({ provider, geminiKey, openaiKey }),
-        svc.profile.updateProfile({ displayName, username }),
+        svc.profile.updateProfile({ displayName, username, defaultGymName }),
         svc.nutrition.updateGoals({
           calories: Math.max(800, Number(goalCal) || 2400),
           proteinG: Math.max(30, Number(goalP) || 165),
@@ -109,11 +111,15 @@ export function SettingsScreen() {
         encoding: FileSystem.EncodingType.UTF8,
       });
       const svc = getServices();
-      const summary = await importHevyCsvToDatabase(csvText, {
-        getAllExercises: () => svc.exercises.search({ limit: 2000 }),
-        createCustomExercise: (input) => svc.exercises.createCustom(input),
-        importSessionsBulk: (list) => svc.workouts.importSessionsBulk(list),
-      });
+      const summary = await importHevyCsvToDatabase(
+        csvText,
+        {
+          getAllExercises: () => svc.exercises.search({ limit: 2000 }),
+          createCustomExercise: (input) => svc.exercises.createCustom(input),
+          importSessionsBulk: (list) => svc.workouts.importSessionsBulk(list),
+        },
+        { defaultGymName }
+      );
       setExerciseCount(await svc.exercises.count());
       const dupLine =
         summary.workoutsSkippedDuplicates > 0
@@ -262,6 +268,17 @@ export function SettingsScreen() {
                 autoCapitalize="none"
               />
             </View>
+          </View>
+
+          <View style={styles.field}>
+            <MonoLabel>PALESTRA PREDEFINITA</MonoLabel>
+            <TextInput
+              style={styles.input}
+              value={defaultGymName}
+              onChangeText={setDefaultGymName}
+              placeholder="Es. McFIT, FitUp"
+              placeholderTextColor={colors.textMuted}
+            />
           </View>
 
           <View style={styles.twoCol}>

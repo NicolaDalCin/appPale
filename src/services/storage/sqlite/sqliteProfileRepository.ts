@@ -7,6 +7,7 @@ interface ProfileRow {
   display_name: string;
   username: string;
   friend_code: string;
+  default_gym_name?: string;
   goal_calories: number;
   goal_protein_g: number;
   goal_carbs_g: number;
@@ -23,6 +24,7 @@ function mapProfile(row: ProfileRow): UserProfile {
     displayName: row.display_name,
     username: row.username,
     friendCode: row.friend_code,
+    defaultGymName: row.default_gym_name ?? '',
     goals: {
       calories: row.goal_calories,
       proteinG: row.goal_protein_g,
@@ -52,7 +54,7 @@ export class SqliteProfileRepository implements ProfileRepository {
   }
 
   async updateProfile(
-    patch: Partial<Pick<UserProfile, 'displayName' | 'username'>>
+    patch: Partial<Pick<UserProfile, 'displayName' | 'username' | 'defaultGymName'>>
   ): Promise<UserProfile> {
     const current = await this.getProfile();
     const displayName = patch.displayName?.trim() || current.displayName;
@@ -62,15 +64,18 @@ export class SqliteProfileRepository implements ProfileRepository {
         .replace(/^@+/, '')
         .replace(/[^a-zA-Z0-9_.-]/g, '')
         .toLowerCase() || current.username;
+    const defaultGymName =
+      patch.defaultGymName !== undefined ? patch.defaultGymName.trim() : current.defaultGymName;
 
     await this.db.runAsync(
-      "UPDATE user_profile SET display_name = ?, username = ? WHERE id = 'local_user'",
-      [displayName, username]
+      "UPDATE user_profile SET display_name = ?, username = ?, default_gym_name = ? WHERE id = 'local_user'",
+      [displayName, username, defaultGymName]
     );
     return {
       ...current,
       displayName,
       username,
+      defaultGymName,
     };
   }
 }
