@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Alert,
   Image,
   Pressable,
   StyleSheet,
@@ -21,6 +20,7 @@ import { colors, radii, spacing, typography } from '../theme/tokens';
 import { TactileButton } from '../components/ui/TactileButton';
 import { ChipFilter } from '../components/ui/ChipFilter';
 import { MonoLabel } from '../components/ui/MonoLabel';
+import { useToast } from '../components/ui/Toast';
 import type { RootStackParamList } from '../navigation/types';
 
 type RouteT = RouteProp<RootStackParamList, 'ProgressPhotoCapture'>;
@@ -28,6 +28,7 @@ type RouteT = RouteProp<RootStackParamList, 'ProgressPhotoCapture'>;
 export function ProgressPhotoCaptureScreen() {
   const route = useRoute<RouteT>();
   const nav = useNavigation();
+  const { showToast } = useToast();
   const cameraRef = useRef<CameraView | null>(null);
   const [permission, requestPermission] = useCameraPermissions();
 
@@ -64,10 +65,14 @@ export function ProgressPhotoCaptureScreen() {
         isPrivate: true,
         dateSource: 'camera',
       });
-      Alert.alert('Foto salvata', `Archiviata con data odierna (${toLocalDateString()}) come privata.`);
+      showToast({ title: 'Foto salvata', subtitle: `Data: ${toLocalDateString()}` });
       nav.goBack();
     } catch (e) {
-      Alert.alert('Errore scatto', e instanceof Error ? e.message : 'Impossibile scattare la foto.');
+      showToast({
+        title: 'Errore scatto',
+        subtitle: e instanceof Error ? e.message : 'Impossibile scattare la foto.',
+        type: 'error',
+      });
     } finally {
       setCapturing(false);
     }

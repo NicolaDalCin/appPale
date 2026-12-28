@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -18,9 +17,10 @@ import {
   analyzeForceCurve,
   compareAndConvertLoad,
   compareHypertrophyProfiles,
+  getFitnessGoalLabelIt,
   getProfileCurveAndStretchBadge,
 } from '../services/biomechanics/biomechanicsEngine';
-import type { BiomechanicsProfile, Exercise } from '../types/models';
+import type { BiomechanicsProfile, Exercise, FitnessGoal } from '../types/models';
 import { getPrimaryMuscleGroup } from '../utils/muscles';
 import {
   areProfilesComparable,
@@ -36,6 +36,7 @@ import { ChipFilter } from '../components/ui/ChipFilter';
 import { ForceCurveChart } from '../components/charts/ForceCurveChart';
 import { ExerciseThumbnail } from '../components/exercises/ExerciseThumbnail';
 import { ExercisePickerModal } from '../components/exercises/ExercisePickerModal';
+import { useToast } from '../components/ui/Toast';
 import type { RootStackParamList } from '../navigation/types';
 
 type RouteT = RouteProp<RootStackParamList, 'LoadConverter'>;
@@ -44,11 +45,13 @@ type NavT = NativeStackNavigationProp<RootStackParamList>;
 export function LoadConverterScreen() {
   const route = useRoute<RouteT>();
   const nav = useNavigation<NavT>();
+  const { showToast } = useToast();
 
   const [savedProfiles, setSavedProfiles] = useState<BiomechanicsProfile[]>([]);
   const [exerciseMap, setExerciseMap] = useState<Map<string, Exercise>>(new Map());
   const [sourceProfile, setSourceProfile] = useState<BiomechanicsProfile | null>(null);
   const [targetProfile, setTargetProfile] = useState<BiomechanicsProfile | null>(null);
+  const [fitnessGoal, setFitnessGoal] = useState<FitnessGoal>('hypertrophy');
   const [loadText, setLoadText] = useState(
     String(route.params?.sourceWeightKg ?? route.params?.activeSwap?.currentWeightKg ?? 60)
   );
@@ -58,8 +61,13 @@ export function LoadConverterScreen() {
 
   useEffect(() => {
     const svc = getServices();
-    Promise.all([svc.biomechanics.listProfiles(), svc.exercises.search({ limit: 1200 })])
-      .then(([profiles, catalog]) => {
+    Promise.all([
+      svc.biomechanics.listProfiles(),
+      svc.exercises.search({ limit: 2000 }),
+      svc.profile.getProfile(),
+    ])
+      .then(([profiles, catalog, prof]) => {
+        setFitnessGoal(prof.fitnessGoal);
         const exMap = new Map<string, Exercise>();
         for (const ex of catalog) exMap.set(ex.id, ex);
         setSavedProfiles(profiles);
@@ -142,9 +150,10 @@ export function LoadConverterScreen() {
       sourceProfile,
       sourceAnalysis10,
       targetProfile,
-      conversion.targetNormalized10
+      conversion.targetNormalized10,
+      fitnessGoal
     );
-  }, [sourceProfile, targetProfile, sourceAnalysis10, conversion]);
+  }, [sourceProfile, targetProfile, sourceAnalysis10, conversion, fitnessGoal]);
 
   const handlePickExercise = (ex: Exercise) => {
     const existing = savedProfiles.find((p) => p.exerciseId === ex.id);
@@ -177,10 +186,10 @@ export function LoadConverterScreen() {
       targetProfile.name,
       chosenWeight
     );
-    Alert.alert(
-      'Esercizio sostituito',
-      `${targetProfile.name} · ${chosenWeight.toFixed(1)} kg`
-    );
+    showToast({
+      title: 'Esercizio sostituito',
+      subtitle: `${targetProfile.name} · ${chosenWeight.toFixed(1)} kg`,
+    });
     nav.goBack();
   };
 
@@ -342,7 +351,9 @@ export function LoadConverterScreen() {
             {hypertrophyAdvice ? (
               <SurfaceCard style={styles.card}>
                 <View style={styles.rowBetween}>
-                  <Text style={styles.stepTitle}>Consiglio Ipertrofia</Text>
+                  <View style={{ gap: 2 }}>
+                    <Text style={styles.stepTitle}>Consiglio {getFitnessGoalLabelIt(fitnessGoal)}</Text>
+                  </View>
                   <View
                     style={[
                       styles.verdictBadge,
@@ -365,6 +376,27 @@ export function LoadConverterScreen() {
                       numberOfLines={1}
                     >
                       {hypertrophyAdvice.badgeLabel}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.scoreRow}>
+                  <View style={[styles.scoreTile, { borderColor: colors.accentBorder }]}>
+                    <Text style={styles.scoreName} numberOfLines={1}>
+                      {conversion.sourceProfile.name}
+                    </Text>
+                    <Text style={[styles.scoreVal, { color: colors.accent }]}>
+                      {hypertrophyAdvice.sourceScore.toFixed(1)}
+                      <Text style={styles.scoreMax}> / 10</Text>
+                    </Text>
+                  </View>
+                  <View style={[styles.scoreTile, { borderColor: 'rgba(56, 189, 248, 0.32)' }]}>
+                    <Text style={styles.scoreName} numberOfLines={1}>
+                      {conversion.targetProfile.name}
+                    </Text>
+                    <Text style={[styles.scoreVal, { color: colors.secondary }]}>
+                      {hypertrophyAdvice.targetScore.toFixed(1)}
+                      <Text style={styles.scoreMax}> / 10</Text>
                     </Text>
                   </View>
                 </View>
@@ -612,5 +644,32 @@ const styles = StyleSheet.create({
   bulletName: {
     fontWeight: '700',
     color: colors.textPrimary,
+  },
+  scoreRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  scoreTile: {
+    flex: 1,
+    backgroundColor: colors.bg,
+    borderRadius: radii.inner,
+    borderWidth: 1,
+    padding: spacing.sm + 2,
+    gap: 2,
+  },
+  scoreName: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    fontWeight: '500',
+  },
+  scoreVal: {
+    fontSize: 20,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  scoreMax: {
+    fontSize: 12,
+    fontWeight: '500',
+    color: colors.textMuted,
   },
 });

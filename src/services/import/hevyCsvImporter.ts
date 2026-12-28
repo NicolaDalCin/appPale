@@ -1,5 +1,6 @@
 import type { Exercise, WorkoutSession, WorkoutSet } from '../../types/models';
 import { createId } from '../../utils/id';
+import { deduplicateNoteSegments } from '../../utils/text';
 import {
   canonicalizeEquipment,
   extractEquipmentFromTitle,
@@ -346,11 +347,12 @@ export function parseHevyCsv(csvText: string): ParsedHevyWorkout[] {
     const totalVolumeKg = Math.round(
       g.rows.reduce((acc, row) => acc + row.weightKg * row.reps, 0)
     );
-    const notes = g.rows
-      .map((x) => x.exerciseNotes.trim())
-      .filter(Boolean)
-      .slice(0, 3)
-      .join(' | ');
+    const notes = deduplicateNoteSegments(
+      g.rows
+        .map((x) => x.exerciseNotes.trim())
+        .filter(Boolean)
+        .join(' | ')
+    );
 
     workouts.push({
       title: g.title,

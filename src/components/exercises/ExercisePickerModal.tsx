@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
   Modal,
   Pressable,
   ScrollView,
@@ -33,6 +32,7 @@ import { TactileButton } from '../ui/TactileButton';
 import { ExerciseThumbnail } from './ExerciseThumbnail';
 import { EquipmentFilterSheet } from './EquipmentFilterSheet';
 import { MuscleFilterSheet } from './MuscleFilterSheet';
+import { useToast } from '../ui/Toast';
 
 export interface ExercisePickerModalProps {
   visible: boolean;
@@ -61,6 +61,7 @@ export function ExercisePickerModal({
   onSelect,
   onInspectExercise,
 }: ExercisePickerModalProps) {
+  const { showToast } = useToast();
   const [query, setQuery] = useState('');
   const [equipmentFilter, setEquipmentFilter] = useState<string>('all');
   const [muscleFilter, setMuscleFilter] = useState<string>('all');
@@ -177,7 +178,7 @@ export function ExercisePickerModal({
 
   const handleCreate = async () => {
     if (!newName.trim()) {
-      Alert.alert('Nome richiesto', 'Inserisci il nome dell’esercizio.');
+      showToast({ title: 'Nome richiesto', type: 'warning' });
       return;
     }
     const created = await getServices().exercises.createCustom({

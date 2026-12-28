@@ -13,8 +13,13 @@ import {
   Radar,
   ScanLine,
   Settings,
+  Sparkles,
+  TrendingUp,
+  AlertTriangle,
+  Scale,
 } from 'lucide-react-native';
 import { getServices } from '../services';
+import { generateCoachInsights, type CoachInsight } from '../services/analytics/coachEngine';
 import type {
   DailyNutritionSummary,
   Exercise,
@@ -63,18 +68,34 @@ export function HomeScreen() {
   const [lastSession, setLastSession] = useState<WorkoutSession | null>(null);
   const [activeSession, setActiveSession] = useState<WorkoutSession | null>(null);
   const [exerciseMap, setExerciseMap] = useState<Map<string, Exercise>>(new Map());
+  const [coachInsights, setCoachInsights] = useState<CoachInsight[]>([]);
+  const [coachExpanded, setCoachExpanded] = useState(false);
 
   const load = useCallback(async () => {
     const svc = getServices();
     const today = toLocalDateString();
-    const [profile, nutSummary, nutGoals, wkStats, recent, active, catalog] = await Promise.all([
+    const [
+      profile,
+      nutSummary,
+      nutGoals,
+      wkStats,
+      recent,
+      active,
+      catalog,
+      recentNutritionDays,
+      bodyMetrics,
+      allSets,
+    ] = await Promise.all([
       svc.profile.getProfile(),
       svc.nutrition.getDailySummary(today),
       svc.nutrition.getGoals(),
       svc.workouts.getStats(),
-      svc.workouts.listRecentSessions(1),
+      svc.workouts.listRecentSessions(30),
       svc.workouts.getActiveSession(),
       svc.exercises.search({ limit: 2000 }),
+      svc.nutrition.listRecentDailyTotals(14),
+      svc.progress.listBodyMetrics(10),
+      svc.workouts.getAllCompletedSetsWithDate(),
     ]);
     const map = new Map<string, Exercise>();
     for (const e of catalog) map.set(e.id, e);
@@ -85,6 +106,16 @@ export function HomeScreen() {
     setLastSession(recent[0] ?? null);
     setActiveSession(active);
     setExerciseMap(map);
+    setCoachInsights(
+      generateCoachInsights({
+        profile,
+        recentNutritionDays,
+        bodyMetrics,
+        sessions: recent,
+        allSets,
+        exerciseLookup: map,
+      })
+    );
   }, []);
 
   useFocusEffect(
@@ -152,6 +183,54 @@ export function HomeScreen() {
               onPress={() => rootNav.navigate('ActiveWorkout', { sessionId: activeSession.id })}
               icon={<Play size={15} color={colors.onAccent} fill={colors.onAccent} />}
             />
+          </SurfaceCard>
+        ) : null}
+
+        {/* Coach AI Proattivo */}
+        {coachInsights.length > 0 ? (
+          <SurfaceCard style={styles.card}>
+            <View style={styles.cardHeader}>
+              <View style={styles.coachTitleRow}>
+                <Sparkles size={17} color={colors.accent} />
+                <Text style={styles.cardTitle}>Coach</Text>
+              </View>
+              {coachInsights.length > 3 ? (
+                <Pressable onPress={() => setCoachExpanded((e) => !e)} hitSlop={8}>
+                  <Text style={styles.linkText}>
+                    {coachExpanded ? 'Meno' : `Tutti (${coachInsights.length})`}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+            <View style={styles.coachList}>
+              {(coachExpanded ? coachInsights : coachInsights.slice(0, 3)).map((ins) => {
+                const toneColor =
+                  ins.tone === 'warning'
+                    ? colors.warning
+                    : ins.tone === 'accent'
+                      ? colors.accent
+                      : colors.secondary;
+                const IconComp =
+                  ins.category === 'nutrition'
+                    ? Scale
+                    : ins.category === 'plateau'
+                      ? AlertTriangle
+                      : ins.category === 'momentum'
+                        ? TrendingUp
+                        : Sparkles;
+                return (
+                  <View key={ins.id} style={styles.coachItem}>
+                    <View style={[styles.coachIconWrap, { borderColor: toneColor }]}>
+                      <IconComp size={14} color={toneColor} />
+                    </View>
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text style={styles.coachItemTitle}>{ins.title}</Text>
+                      <Text style={styles.coachItemMsg}>{ins.message}</Text>
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
           </SurfaceCard>
         ) : null}
 
@@ -390,5 +469,40 @@ const styles = StyleSheet.create({
   quickSep: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: colors.border,
+  },
+  coachTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  coachList: {
+    gap: spacing.sm + 2,
+  },
+  coachItem: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm + 2,
+    backgroundColor: colors.bg,
+    borderRadius: radii.inner,
+    padding: spacing.sm + 2,
+  },
+  coachIconWrap: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+  },
+  coachItemTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: colors.textPrimary,
+  },
+  coachItemMsg: {
+    fontSize: 12.5,
+    lineHeight: 17,
+    color: colors.textSecondary,
   },
 });

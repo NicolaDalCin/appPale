@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Alert,
   Image,
   ScrollView,
   StyleSheet,
@@ -27,6 +26,7 @@ import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { TactileButton } from '../components/ui/TactileButton';
 import { ChipFilter } from '../components/ui/ChipFilter';
 import { MonoLabel } from '../components/ui/MonoLabel';
+import { useToast } from '../components/ui/Toast';
 import type { RootStackParamList } from '../navigation/types';
 
 type RouteT = RouteProp<RootStackParamList, 'FoodScanner'>;
@@ -42,6 +42,7 @@ const MEALS: Array<{ type: MealType; label: string }> = [
 export function FoodScannerScreen() {
   const route = useRoute<RouteT>();
   const nav = useNavigation<NavT>();
+  const { showToast } = useToast();
   const logDate = route.params?.logDate ?? toLocalDateString();
 
   const [imageUri, setImageUri] = useState<string | null>(null);
@@ -92,10 +93,11 @@ export function FoodScannerScreen() {
       if (e instanceof Error && e.message === 'API_KEY_MISSING') {
         setNeedsKey(true);
       } else {
-        Alert.alert(
-          'Errore scansione',
-          e instanceof Error ? e.message : 'Impossibile analizzare il piatto.'
-        );
+        showToast({
+          title: 'Errore scansione',
+          subtitle: e instanceof Error ? e.message : 'Impossibile analizzare il piatto.',
+          type: 'error',
+        });
       }
     } finally {
       setLoading(false);
@@ -105,7 +107,7 @@ export function FoodScannerScreen() {
   const takePhoto = async () => {
     const perm = await ImagePicker.requestCameraPermissionsAsync();
     if (!perm.granted) {
-      Alert.alert('Permesso fotocamera', 'Consenti la fotocamera per fotografare il piatto.');
+      showToast({ title: 'Permesso fotocamera necessario', type: 'warning' });
       return;
     }
     const res = await ImagePicker.launchCameraAsync({
@@ -119,7 +121,7 @@ export function FoodScannerScreen() {
   const pickGallery = async () => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
-      Alert.alert('Permesso galleria', 'Consenti la galleria per scegliere una foto del piatto.');
+      showToast({ title: 'Permesso galleria necessario', type: 'warning' });
       return;
     }
     const res = await ImagePicker.launchImageLibraryAsync({

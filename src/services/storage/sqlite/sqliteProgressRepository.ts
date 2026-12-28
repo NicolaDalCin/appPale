@@ -8,11 +8,13 @@ interface BodyMetricRow {
   recorded_at: string;
   weight_kg: number | null;
   waist_cm: number | null;
+  neck_cm: number | null;
+  hips_cm: number | null;
   chest_cm: number | null;
+  shoulders_cm: number | null;
   arm_cm: number | null;
   thigh_cm: number | null;
-  hips_cm: number | null;
-  shoulders_cm: number | null;
+  calf_cm: number | null;
   note: string;
 }
 
@@ -34,12 +36,14 @@ function mapMetric(row: BodyMetricRow): BodyMetric {
     recordedAt: row.recorded_at,
     weightKg: row.weight_kg,
     waistCm: row.waist_cm,
+    neckCm: row.neck_cm ?? null,
+    hipsCm: row.hips_cm,
     chestCm: row.chest_cm,
+    shouldersCm: row.shoulders_cm,
     armCm: row.arm_cm,
     thighCm: row.thigh_cm,
-    hipsCm: row.hips_cm,
-    shouldersCm: row.shoulders_cm,
-    note: row.note,
+    calfCm: row.calf_cm ?? null,
+    note: row.note ?? '',
   };
 }
 
@@ -62,40 +66,73 @@ export class SqliteProgressRepository implements ProgressRepository {
 
   async listBodyMetrics(limit = 60): Promise<BodyMetric[]> {
     const rows = await this.db.getAllAsync<BodyMetricRow>(
-      'SELECT * FROM body_metrics ORDER BY recorded_at DESC, rowid DESC LIMIT ?',
+      'SELECT * FROM body_measurements ORDER BY recorded_at DESC LIMIT ?',
       [limit]
     );
     return rows.map(mapMetric);
   }
 
+  async getBodyMetricByDate(recordedAt: string): Promise<BodyMetric | null> {
+    const row = await this.db.getFirstAsync<BodyMetricRow>(
+      'SELECT * FROM body_measurements WHERE recorded_at = ? LIMIT 1',
+      [recordedAt]
+    );
+    return row ? mapMetric(row) : null;
+  }
+
   async saveBodyMetric(input: Omit<BodyMetric, 'id'> & { id?: string }): Promise<BodyMetric> {
     const id = input.id ?? createId('bm');
     await this.db.runAsync(
-      `INSERT OR REPLACE INTO body_metrics
-        (id, recorded_at, weight_kg, waist_cm, chest_cm, arm_cm, thigh_cm, hips_cm, shoulders_cm, note)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO body_measurements
+        (id, recorded_at, weight_kg, waist_cm, neck_cm, hips_cm, chest_cm, shoulders_cm, arm_cm, thigh_cm, calf_cm, note)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(recorded_at) DO UPDATE SET
+         weight_kg = excluded.weight_kg,
+         waist_cm = excluded.waist_cm,
+         neck_cm = excluded.neck_cm,
+         hips_cm = excluded.hips_cm,
+         chest_cm = excluded.chest_cm,
+         shoulders_cm = excluded.shoulders_cm,
+         arm_cm = excluded.arm_cm,
+         thigh_cm = excluded.thigh_cm,
+         calf_cm = excluded.calf_cm,
+         note = excluded.note`,
       [
         id,
         input.recordedAt,
         input.weightKg,
         input.waistCm,
+        input.neckCm ?? null,
+        input.hipsCm,
         input.chestCm,
+        input.shouldersCm,
         input.armCm,
         input.thighCm,
-        input.hipsCm,
-        input.shouldersCm,
+        input.calfCm ?? null,
         input.note.trim(),
       ]
     );
-    return { ...input, id };
+    const saved = await this.getBodyMetricByDate(input.recordedAt);
+    return saved ?? { ...input, id };
+  }
+
+  async upsertWeightForDate(recordedAt: string, weightKg: number): Promise<void> {
+    if (!recordedAt || !Number.isFinite(weightKg) || weightKg <= 0) return;
+    await this.db.runAsync(
+      `INSERT INTO body_measurements
+        (id, recorded_at, weight_kg, note)
+       VALUES (?, ?, ?, '')
+       ON CONFLICT(recorded_at) DO UPDATE SET
+         weight_kg = excluded.weight_kg`,
+      [createId('bm'), recordedAt, Math.round(weightKg * 10) / 10]
+    );
   }
 
   async deleteBodyMetric(id: string): Promise<void> {
-    await this.db.runAsync('DELETE FROM body_metrics WHERE id = ?', [id]);
+    await this.db.runAsync('DELETE FROM body_measurements WHERE id = ?', [id]);
   }
 
   async listPhotos(pose: PhotoPose | 'all' = 'all'): Promise<ProgressPhoto[]> {
-    // Ordinamento rigoroso per captured_at (data reale della foto), mai per imported_at
     if (pose === 'all') {
       const rows = await this.db.getAllAsync<ProgressPhotoRow>(
         'SELECT * FROM progress_photos ORDER BY captured_at DESC, imported_at DESC'
@@ -144,6 +181,9 @@ export class SqliteProgressRepository implements ProgressRepository {
         input.dateSource,
       ]
     );
+    if (input.weightKg != null && input.weightKg > 0) {
+      await this.upsertWeightForDate(input.capturedAt, input.weightKg);
+    }
     return {
       ...input,
       id,
@@ -184,6 +224,9 @@ export class SqliteProgressRepository implements ProgressRepository {
         id,
       ]
     );
+    if (updated.weightKg != null && updated.weightKg > 0) {
+      await this.upsertWeightForDate(updated.capturedAt, updated.weightKg);
+    }
     return updated;
   }
 

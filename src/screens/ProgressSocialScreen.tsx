@@ -1,6 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import {
-  Alert,
   Image,
   Modal,
   Platform,
@@ -55,6 +54,7 @@ import {
   toLocalDateString,
 } from '../utils/exifDate';
 import { createId } from '../utils/id';
+import { estimateBodyComposition } from '../utils/bodyComposition';
 import { colors, radii, spacing, typography } from '../theme/tokens';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { TactileButton } from '../components/ui/TactileButton';
@@ -63,6 +63,8 @@ import { MonoLabel } from '../components/ui/MonoLabel';
 import { SectionHeader } from '../components/ui/SectionHeader';
 import { EmptyState } from '../components/ui/EmptyState';
 import { TrendLineChart } from '../components/charts/TrendLineChart';
+import { BodyMeasurementsModal } from '../components/progress/BodyMeasurementsModal';
+import { useToast } from '../components/ui/Toast';
 import type { RootStackParamList } from '../navigation/types';
 
 type RootNav = NativeStackNavigationProp<RootStackParamList>;
@@ -75,6 +77,7 @@ const POSE_LABELS: Record<PhotoPose, string> = {
 
 export function ProgressSocialScreen() {
   const nav = useNavigation<RootNav>();
+  const { showToast } = useToast();
   const [subTab, setSubTab] = useState<'progress' | 'social'>('progress');
 
   // Progress state
@@ -173,46 +176,34 @@ export function ProgressSocialScreen() {
     [workoutStats.weeklySeries]
   );
 
-  const handleSaveMetric = async () => {
-    const parseOpt = (txt: string): number | null => {
-      const n = parseFloat(txt.replace(',', '.'));
-      return Number.isFinite(n) && n > 0 ? n : null;
-    };
-    const w = parseOpt(weightInput);
-    const waist = parseOpt(waistInput);
-    const chest = parseOpt(chestInput);
-    const arm = parseOpt(armInput);
-    const thigh = parseOpt(thighInput);
-    if (w == null && waist == null && chest == null && arm == null && thigh == null) {
-      Alert.alert('Dato mancante', 'Inserisci almeno il peso corporeo o una circonferenza.');
-      return;
-    }
-    const safeDate = isValidDateString(metricDate) ? metricDate : toLocalDateString();
-    await getServices().progress.saveBodyMetric({
-      recordedAt: safeDate,
-      weightKg: w,
-      waistCm: waist,
-      chestCm: chest,
-      armCm: arm,
-      thighCm: thigh,
-      hipsCm: null,
-      shouldersCm: null,
-      note: '',
+  const metricsByDate = useMemo(() => {
+    const map = new Map<string, BodyMetric>();
+    for (const m of metrics) map.set(m.recordedAt, m);
+    return map;
+  }, [metrics]);
+
+  const latestBodyComp = useMemo(() => {
+    if (!profile || !metrics[0]) return null;
+    return estimateBodyComposition({
+      sex: profile.sex,
+      heightCm: profile.heightCm,
+      weightKg: metrics[0].weightKg,
+      neckCm: metrics[0].neckCm,
+      waistCm: metrics[0].waistCm,
+      hipsCm: metrics[0].hipsCm,
     });
-    setMetricModalOpen(false);
-    setWeightInput('');
-    setWaistInput('');
-    setChestInput('');
-    setArmInput('');
-    setThighInput('');
-    load();
+  }, [profile, metrics]);
+
+  const handleSaveMetric = async (payload: Omit<BodyMetric, 'id'>) => {
+    await getServices().progress.saveBodyMetric(payload);
+    await load();
   };
 
   // Importazione dalla galleria con lettura EXIF (`exif: true`) e selettore data obbligatorio
   const handleImportFromGallery = async () => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
-      Alert.alert('Permesso galleria', 'Consenti l’accesso alla galleria per importare foto progresso.');
+      showToast({ title: 'Permesso galleria necessario', type: 'warning' });
       return;
     }
     const res = await ImagePicker.launchImageLibraryAsync({
@@ -243,7 +234,7 @@ export function ProgressSocialScreen() {
   const handleConfirmImport = async () => {
     if (!pendingUri) return;
     if (!isValidDateString(pendingDate)) {
-      Alert.alert('Data non valida', 'Usa il formato AAAA-MM-GG (es. 2023-07-14) oppure il selettore data.');
+      showToast({ title: 'Data non valida', subtitle: 'Formato AAAA-MM-GG.', type: 'warning' });
       return;
     }
     const svc = getServices();
@@ -274,10 +265,14 @@ export function ProgressSocialScreen() {
     try {
       await getServices().social.sendFriendRequest(friendInput);
       setFriendInput('');
-      Alert.alert('Richiesta inviata', 'In modalità locale la richiesta viene simulata su SQLite.');
+      showToast({ title: 'Richiesta inviata', subtitle: 'Simulata localmente su SQLite.', type: 'info' });
       load();
     } catch (e) {
-      Alert.alert('Errore', e instanceof Error ? e.message : 'Richiesta non valida.');
+      showToast({
+        title: 'Richiesta non valida',
+        subtitle: e instanceof Error ? e.message : undefined,
+        type: 'error',
+      });
     }
   };
 
@@ -396,7 +391,11 @@ export function ProgressSocialScreen() {
                     <View style={styles.photoMeta}>
                       <Text style={styles.photoDate}>{formatItalianDate(ph.capturedAt)}</Text>
                       <Text style={styles.photoSub}>
-                        {ph.weightKg != null ? `${ph.weightKg} kg · ` : ''}
+                        {ph.weightKg != null
+                          ? `${ph.weightKg} kg · `
+                          : metricsByDate.get(ph.capturedAt)?.weightKg != null
+                            ? `${metricsByDate.get(ph.capturedAt)!.weightKg} kg · `
+                            : ''}
                         {ph.dateSource === 'exif' ? 'EXIF' : ph.dateSource === 'camera' ? 'App' : 'Data man.'}
                       </Text>
                     </View>
@@ -428,9 +427,23 @@ export function ProgressSocialScreen() {
             {metrics[0] ? (
               <View style={styles.circRow}>
                 {metrics[0].waistCm ? <Text style={styles.circChip}>Vita {metrics[0].waistCm}cm</Text> : null}
+                {metrics[0].neckCm ? <Text style={styles.circChip}>Collo {metrics[0].neckCm}cm</Text> : null}
                 {metrics[0].chestCm ? <Text style={styles.circChip}>Petto {metrics[0].chestCm}cm</Text> : null}
                 {metrics[0].armCm ? <Text style={styles.circChip}>Braccio {metrics[0].armCm}cm</Text> : null}
                 {metrics[0].thighCm ? <Text style={styles.circChip}>Coscia {metrics[0].thighCm}cm</Text> : null}
+                {metrics[0].calfCm ? <Text style={styles.circChip}>Polp. {metrics[0].calfCm}cm</Text> : null}
+                {latestBodyComp ? (
+                  <>
+                    <Text style={[styles.circChip, { color: colors.secondary }]}>
+                      BF {latestBodyComp.bfPct}%
+                    </Text>
+                    {latestBodyComp.leanMassKg != null ? (
+                      <Text style={[styles.circChip, { color: colors.accent }]}>
+                        FFM {latestBodyComp.leanMassKg} kg
+                      </Text>
+                    ) : null}
+                  </>
+                ) : null}
               </View>
             ) : null}
           </SurfaceCard>
@@ -466,7 +479,11 @@ export function ProgressSocialScreen() {
                 </View>
                 <Pressable
                   onPress={() =>
-                    Alert.alert('Codice amico', `Condividi "${profile.friendCode}" con chi conosci.`)
+                    showToast({
+                      title: `Codice amico: ${profile.friendCode}`,
+                      subtitle: 'Condividilo con chi conosci.',
+                      type: 'info',
+                    })
                   }
                   style={styles.codeBadge}
                 >
@@ -609,85 +626,15 @@ export function ProgressSocialScreen() {
         </ScrollView>
       )}
 
-      {/* Modal Registra Peso & Circonferenze */}
-      <Modal visible={metricModalOpen} animationType="slide" onRequestClose={() => setMetricModalOpen(false)}>
-        <SafeAreaView style={styles.modalSafe}>
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>Nuova misurazione</Text>
-            <Pressable onPress={() => setMetricModalOpen(false)} style={styles.closeBtn}>
-              <X size={20} color={colors.textPrimary} />
-            </Pressable>
-          </View>
-          <ScrollView contentContainerStyle={styles.modalBody} keyboardShouldPersistTaps="handled">
-            <View style={styles.field}>
-              <MonoLabel>DATA (AAAA-MM-GG)</MonoLabel>
-              <TextInput
-                style={[styles.input, typography.tabular]}
-                value={metricDate}
-                onChangeText={setMetricDate}
-              />
-            </View>
-            <View style={styles.twoCol}>
-              <View style={[styles.field, { flex: 1 }]}>
-                <MonoLabel>PESO (KG)</MonoLabel>
-                <TextInput
-                  style={[styles.input, typography.tabular]}
-                  keyboardType="decimal-pad"
-                  value={weightInput}
-                  onChangeText={setWeightInput}
-                  placeholder="76.5"
-                  placeholderTextColor={colors.textMuted}
-                />
-              </View>
-              <View style={[styles.field, { flex: 1 }]}>
-                <MonoLabel>VITA (CM)</MonoLabel>
-                <TextInput
-                  style={[styles.input, typography.tabular]}
-                  keyboardType="decimal-pad"
-                  value={waistInput}
-                  onChangeText={setWaistInput}
-                  placeholder="81"
-                  placeholderTextColor={colors.textMuted}
-                />
-              </View>
-            </View>
-            <View style={styles.twoCol}>
-              <View style={[styles.field, { flex: 1 }]}>
-                <MonoLabel>PETTO (CM)</MonoLabel>
-                <TextInput
-                  style={[styles.input, typography.tabular]}
-                  keyboardType="decimal-pad"
-                  value={chestInput}
-                  onChangeText={setChestInput}
-                />
-              </View>
-              <View style={[styles.field, { flex: 1 }]}>
-                <MonoLabel>BRACCIO (CM)</MonoLabel>
-                <TextInput
-                  style={[styles.input, typography.tabular]}
-                  keyboardType="decimal-pad"
-                  value={armInput}
-                  onChangeText={setArmInput}
-                />
-              </View>
-            </View>
-            <View style={styles.field}>
-              <MonoLabel>COSCIA (CM)</MonoLabel>
-              <TextInput
-                style={[styles.input, typography.tabular]}
-                keyboardType="decimal-pad"
-                value={thighInput}
-                onChangeText={setThighInput}
-              />
-            </View>
-            <TactileButton
-              label="Salva Misurazione"
-              icon={<Plus size={16} color={colors.onAccent} />}
-              onPress={handleSaveMetric}
-            />
-          </ScrollView>
-        </SafeAreaView>
-      </Modal>
+      <BodyMeasurementsModal
+        visible={metricModalOpen}
+        date={metricDate}
+        existing={metricsByDate.get(metricDate) ?? null}
+        sex={profile?.sex ?? 'male'}
+        heightCm={profile?.heightCm ?? null}
+        onSave={handleSaveMetric}
+        onClose={() => setMetricModalOpen(false)}
+      />
 
       {/* Modal Importazione Foto Galleria con Conferma Data Reale (EXIF + Date Picker) */}
       <Modal visible={importModalOpen} animationType="slide" onRequestClose={() => setImportModalOpen(false)}>

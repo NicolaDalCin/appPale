@@ -1,6 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import {
-  Alert,
   Image,
   Modal,
   Pressable,
@@ -28,9 +27,13 @@ import {
 import { getServices } from '../services';
 import {
   computeExerciseAnalytics,
+  computeExerciseDeltaSummary,
+  detectPerformanceAnomaly,
   estimateE1RM,
+  type AnomalyCheckResult,
   type ExerciseAnalytics,
   type ExerciseSessionLog,
+  type HistoricalSetEntry,
 } from '../services/analytics/progressionEngine';
 import { EXERCISE_IMAGE_BASE_URL, type Exercise } from '../types/models';
 import {
@@ -55,6 +58,9 @@ import { EmptyState } from '../components/ui/EmptyState';
 import { ChipFilter } from '../components/ui/ChipFilter';
 import { TrendLineChart } from '../components/charts/TrendLineChart';
 import { MuscleIconSvg } from '../components/exercises/ExerciseThumbnail';
+import { AnomalyCheckModal } from '../components/workout/AnomalyCheckModal';
+import { useToast } from '../components/ui/Toast';
+import { useConfirm } from '../components/ui/ConfirmDialog';
 import type { RootStackParamList } from '../navigation/types';
 
 type RouteT = RouteProp<RootStackParamList, 'ExerciseDetail'>;
@@ -104,8 +110,14 @@ function formatScaledWeight(raw: string, factor: number): string {
 export function ExerciseDetailScreen() {
   const route = useRoute<RouteT>();
   const nav = useNavigation<NavT>();
+  const { showToast } = useToast();
+  const { confirm } = useConfirm();
   const [exercise, setExercise] = useState<Exercise | null>(route.params.exercise ?? null);
+  const [historySets, setHistorySets] = useState<HistoricalSetEntry[]>([]);
   const [analytics, setAnalytics] = useState<ExerciseAnalytics | null>(null);
+  const [gymFilter, setGymFilter] = useState<string>('auto');
+  const [anomaly, setAnomaly] = useState<AnomalyCheckResult | null>(null);
+  const [anomalySessionId, setAnomalySessionId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'progress' | 'info'>('progress');
   const [chartMetric, setChartMetric] = useState<ChartMetric>('e1rm');
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
@@ -131,12 +143,13 @@ export function ExerciseDetailScreen() {
 
   const load = useCallback(async () => {
     const svc = getServices();
-    const [ex, historySets] = await Promise.all([
+    const [ex, hist] = await Promise.all([
       svc.exercises.getById(route.params.exerciseId),
       svc.workouts.getExerciseHistorySets(route.params.exerciseId),
     ]);
     if (ex) setExercise(ex);
-    const nextAnalytics = computeExerciseAnalytics(route.params.exerciseId, historySets);
+    setHistorySets(hist);
+    const nextAnalytics = computeExerciseAnalytics(route.params.exerciseId, hist);
     setAnalytics(nextAnalytics);
     setSelectedIdx((prev) => {
       if (nextAnalytics.sessionsChronological.length === 0) return null;
@@ -151,9 +164,36 @@ export function ExerciseDetailScreen() {
     }, [load])
   );
 
+  const availableGyms = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of analytics?.sessionsChronological ?? []) {
+      const g = (s.gymName ?? '').trim();
+      if (g) set.add(g);
+    }
+    return Array.from(set);
+  }, [analytics]);
+
+  const effectiveGymFilter: string | null | undefined = useMemo(() => {
+    if (gymFilter === 'all') return null;
+    if (gymFilter === 'auto') return undefined;
+    return gymFilter;
+  }, [gymFilter]);
+
+  const visibleSessions = useMemo(() => {
+    if (!analytics) return [];
+    const list = analytics.sessionsChronological;
+    if (gymFilter === 'all' || gymFilter === 'auto') return list;
+    return list.filter((s) => (s.gymName ?? '').trim().toLowerCase() === gymFilter.toLowerCase());
+  }, [analytics, gymFilter]);
+
+  const deltaSummary = useMemo(() => {
+    if (!analytics) return null;
+    return computeExerciseDeltaSummary(analytics.sessionsChronological, effectiveGymFilter);
+  }, [analytics, effectiveGymFilter]);
+
   const chartData = useMemo(() => {
     if (!analytics) return { primary: [], secondary: [], unit: 'kg', label: '1RM stimato' };
-    const list = analytics.sessionsChronological;
+    const list = visibleSessions;
     if (chartMetric === 'e1rm') {
       return {
         primary: list.map((s) => ({ label: formatShortDate(s.dateKey), value: s.bestE1RM })),
@@ -176,12 +216,12 @@ export function ExerciseDetailScreen() {
       unit: 'kg',
       label: 'Volume seduta',
     };
-  }, [analytics, chartMetric]);
+  }, [analytics, visibleSessions, chartMetric]);
 
   const selectedSession = useMemo(() => {
-    if (!analytics || selectedIdx == null) return null;
-    return analytics.sessionsChronological[selectedIdx] ?? null;
-  }, [analytics, selectedIdx]);
+    if (visibleSessions.length === 0 || selectedIdx == null) return null;
+    return visibleSessions[Math.min(selectedIdx, visibleSessions.length - 1)] ?? null;
+  }, [visibleSessions, selectedIdx]);
 
   const openEditSession = (sess: ExerciseSessionLog) => {
     setEditingSess(sess);
@@ -217,7 +257,7 @@ export function ExerciseDetailScreen() {
   const handleSaveSessionEdit = async () => {
     if (!editingSess) return;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(editDate.trim())) {
-      Alert.alert('Data non valida', 'Usa il formato AAAA-MM-GG.');
+      showToast({ title: 'Data non valida', subtitle: 'Usa il formato AAAA-MM-GG.', type: 'warning' });
       return;
     }
     const parsedSets = editSets
@@ -231,14 +271,19 @@ export function ExerciseDetailScreen() {
       .filter((s) => s.reps > 0 || s.weightKg > 0);
 
     if (parsedSets.length === 0) {
-      Alert.alert('Nessuna serie valida', 'Inserisci almeno una serie o elimina la seduta.');
+      showToast({
+        title: 'Nessuna serie valida',
+        subtitle: 'Inserisci almeno una serie o elimina la seduta.',
+        type: 'warning',
+      });
       return;
     }
 
     setSavingLog(true);
     try {
+      const savedSessId = editingSess.sessionId;
       await getServices().workouts.updateExerciseSessionLog(
-        editingSess.sessionId,
+        savedSessId,
         route.params.exerciseId,
         {
           dateKey: editDate.trim(),
@@ -250,34 +295,52 @@ export function ExerciseDetailScreen() {
       );
       setEditingSess(null);
       await load();
+      showToast({ title: 'Seduta aggiornata' });
+
+      if (!editExclude1RM && exercise) {
+        const bestE1 = Math.max(0, ...parsedSets.map((s) => estimateE1RM(s.weightKg, s.reps)));
+        const found = detectPerformanceAnomaly(
+          {
+            exerciseId: exercise.id,
+            exerciseName: exercise.name,
+            currentE1RM: bestE1,
+            gymName: editGymName.trim(),
+          },
+          historySets,
+          savedSessId
+        );
+        if (found) {
+          setAnomalySessionId(savedSessId);
+          setAnomaly(found);
+        }
+      }
     } catch (e) {
-      Alert.alert('Errore', e instanceof Error ? e.message : 'Impossibile salvare la seduta.');
+      showToast({
+        title: 'Errore salvataggio',
+        subtitle: e instanceof Error ? e.message : 'Impossibile salvare la seduta.',
+        type: 'error',
+      });
     } finally {
       setSavingLog(false);
     }
   };
 
-  const handleDeleteSessionExercise = () => {
+  const handleDeleteSessionExercise = async () => {
     if (!editingSess) return;
-    Alert.alert(
-      'Elimina seduta',
-      `Rimuovere le serie di questo esercizio da "${editingSess.sessionName}"?`,
-      [
-        { text: 'Annulla', style: 'cancel' },
-        {
-          text: 'Elimina',
-          style: 'destructive',
-          onPress: async () => {
-            await getServices().workouts.deleteExerciseFromSession(
-              editingSess.sessionId,
-              route.params.exerciseId
-            );
-            setEditingSess(null);
-            await load();
-          },
-        },
-      ]
+    const ok = await confirm({
+      title: 'Elimina seduta',
+      message: `Rimuovere le serie di questo esercizio da "${editingSess.sessionName}"?`,
+      confirmLabel: 'Elimina',
+      destructive: true,
+    });
+    if (!ok) return;
+    await getServices().workouts.deleteExerciseFromSession(
+      editingSess.sessionId,
+      route.params.exerciseId
     );
+    setEditingSess(null);
+    await load();
+    showToast({ title: 'Seduta rimossa' });
   };
 
   const openEditCustomExercise = () => {
@@ -297,7 +360,7 @@ export function ExerciseDetailScreen() {
   const handleSaveCustomExercise = async () => {
     if (!exercise) return;
     if (!exNameDraft.trim()) {
-      Alert.alert('Nome richiesto', 'Inserisci un nome valido.');
+      showToast({ title: 'Nome richiesto', type: 'warning' });
       return;
     }
     setSavingEx(true);
@@ -312,8 +375,13 @@ export function ExerciseDetailScreen() {
       setExercise(updated);
       setEditExOpen(false);
       await load();
+      showToast({ title: 'Esercizio aggiornato' });
     } catch (e) {
-      Alert.alert('Errore', e instanceof Error ? e.message : 'Impossibile aggiornare esercizio.');
+      showToast({
+        title: 'Errore aggiornamento',
+        subtitle: e instanceof Error ? e.message : undefined,
+        type: 'error',
+      });
     } finally {
       setSavingEx(false);
     }
@@ -333,18 +401,17 @@ export function ExerciseDetailScreen() {
   const groupMeta = getMuscleGroupMeta(groupId);
   const availableImages = (exercise.images ?? []).slice(0, 2);
 
-  const handleDeleteCustom = () => {
-    Alert.alert('Elimina esercizio', `Eliminare "${exercise.name}"?`, [
-      { text: 'Annulla', style: 'cancel' },
-      {
-        text: 'Elimina',
-        style: 'destructive',
-        onPress: async () => {
-          await getServices().exercises.deleteCustom(exercise.id);
-          nav.goBack();
-        },
-      },
-    ]);
+  const handleDeleteCustom = async () => {
+    const ok = await confirm({
+      title: 'Elimina esercizio',
+      message: `Eliminare "${exercise.name}"?`,
+      confirmLabel: 'Elimina',
+      destructive: true,
+    });
+    if (!ok) return;
+    await getServices().exercises.deleteCustom(exercise.id);
+    showToast({ title: 'Esercizio eliminato' });
+    nav.goBack();
   };
 
   const selectedMetricVal = selectedSession
@@ -397,16 +464,14 @@ export function ExerciseDetailScreen() {
         <View style={styles.titleBlock}>
           <View style={styles.titleTopRow}>
             <Text style={[styles.title, { flex: 1 }]}>{exercise.name}</Text>
-            {exercise.isCustom ? (
-              <Pressable
-                onPress={openEditCustomExercise}
-                style={styles.editIconBtn}
-                hitSlop={8}
-                accessibilityLabel="Modifica esercizio personale"
-              >
-                <Pencil size={17} color={colors.accent} />
-              </Pressable>
-            ) : null}
+            <Pressable
+              onPress={openEditCustomExercise}
+              style={styles.editIconBtn}
+              hitSlop={8}
+              accessibilityLabel="Modifica esercizio"
+            >
+              <Pencil size={17} color={colors.accent} />
+            </Pressable>
           </View>
           <View style={styles.subtitleRow}>
             <View style={[styles.colorDot, { backgroundColor: groupMeta.color }]} />
@@ -439,8 +504,8 @@ export function ExerciseDetailScreen() {
 
         {activeTab === 'progress' ? (
           <View style={styles.sectionGap}>
-            {/* 3 Record principali */}
-            <View style={styles.kpiRow}>
+            {/* 4 KPI: Peso max, Volume max, 1RM teorico, Progresso Δ% */}
+            <View style={styles.kpiGrid}>
               <SurfaceCard style={styles.kpiCard}>
                 <Text style={styles.kpiLabel}>Peso max</Text>
                 <Text style={styles.kpiValue}>
@@ -476,7 +541,55 @@ export function ExerciseDetailScreen() {
                   {analytics?.bestE1RMDate ? formatShortDate(analytics.bestE1RMDate) : 'Epley'}
                 </Text>
               </SurfaceCard>
+              <SurfaceCard style={styles.kpiCard}>
+                <Text style={styles.kpiLabel}>Progresso 1RM</Text>
+                <Text
+                  style={[
+                    styles.kpiValue,
+                    deltaSummary
+                      ? { color: deltaSummary.deltaPct >= 0 ? colors.accent : colors.danger }
+                      : undefined,
+                  ]}
+                >
+                  {deltaSummary
+                    ? `${deltaSummary.deltaPct >= 0 ? '+' : ''}${deltaSummary.deltaPct.toFixed(1)}%`
+                    : '-'}
+                </Text>
+                <Text style={styles.kpiDate} numberOfLines={1}>
+                  {deltaSummary
+                    ? deltaSummary.gymName || `${deltaSummary.sessionsCount} sed.`
+                    : 'min 2 sed.'}
+                </Text>
+              </SurfaceCard>
             </View>
+
+            {availableGyms.length >= 2 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: spacing.xs + 2 }}
+              >
+                <ChipFilter
+                  label="Ultima palestra"
+                  active={gymFilter === 'auto'}
+                  onPress={() => setGymFilter('auto')}
+                />
+                {availableGyms.map((g) => (
+                  <ChipFilter
+                    key={g}
+                    label={g}
+                    active={gymFilter === g}
+                    onPress={() => setGymFilter(g)}
+                    tone="secondary"
+                  />
+                ))}
+                <ChipFilter
+                  label="Tutte"
+                  active={gymFilter === 'all'}
+                  onPress={() => setGymFilter('all')}
+                />
+              </ScrollView>
+            ) : null}
 
             {/* Grafico andamento interattivo */}
             <SurfaceCard style={styles.card}>
@@ -979,6 +1092,67 @@ export function ExerciseDetailScreen() {
           </ScrollView>
         </SafeAreaView>
       </Modal>
+
+      <AnomalyCheckModal
+        anomaly={anomaly}
+        onExclude={async () => {
+          if (anomalySessionId) {
+            await getServices().workouts.updateSessionMetadata(anomalySessionId, {
+              excludeFrom1RM: true,
+            });
+            await load();
+            showToast({ title: 'Esclusa dal calcolo 1RM', type: 'info' });
+          }
+          setAnomaly(null);
+          setAnomalySessionId(null);
+        }}
+        onChangeGym={async (newGym) => {
+          if (anomalySessionId) {
+            await getServices().workouts.updateSessionMetadata(anomalySessionId, {
+              gymName: newGym,
+            });
+            await getServices().profile.updateProfile({ defaultGymName: newGym });
+            await load();
+            showToast({ title: `Palestra aggiornata: ${newGym}`, type: 'info' });
+          }
+          setAnomaly(null);
+          setAnomalySessionId(null);
+        }}
+        onScaleWeight={async (factor) => {
+          if (anomalySessionId && analytics) {
+            const targetSess = analytics.sessionsChronological.find(
+              (s) => s.sessionId === anomalySessionId
+            );
+            if (targetSess) {
+              await getServices().workouts.updateExerciseSessionLog(
+                anomalySessionId,
+                route.params.exerciseId,
+                {
+                  dateKey: targetSess.dateKey,
+                  sessionName: targetSess.sessionName,
+                  gymName: targetSess.gymName,
+                  excludeFrom1RM: false,
+                  sets: targetSess.sets.map((s) => ({
+                    id: s.setId,
+                    weightKg: Math.round(s.weightKg * factor * 20) / 20,
+                    reps: s.reps,
+                    rpe: s.rpe,
+                    isFailure: s.isFailure,
+                  })),
+                }
+              );
+              await load();
+              showToast({ title: `Pesi corretti (${factor === 0.5 ? '÷ 2' : '× 2'})` });
+            }
+          }
+          setAnomaly(null);
+          setAnomalySessionId(null);
+        }}
+        onKeep={() => {
+          setAnomaly(null);
+          setAnomalySessionId(null);
+        }}
+      />
     </SafeAreaView>
   );
 }
@@ -1107,12 +1281,13 @@ const styles = StyleSheet.create({
   sectionGap: {
     gap: spacing.lg,
   },
-  kpiRow: {
+  kpiGrid: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: spacing.sm,
   },
   kpiCard: {
-    flex: 1,
+    width: '48.6%',
     padding: spacing.md,
     gap: 3,
   },

@@ -1,6 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import {
-  Alert,
   Modal,
   Pressable,
   ScrollView,
@@ -31,6 +30,7 @@ import type {
   WorkoutSet,
 } from '../types/models';
 import { createId } from '../utils/id';
+import { deduplicateNoteSegments } from '../utils/text';
 import {
   formatDurationHuman,
   formatItalianDate,
@@ -41,6 +41,8 @@ import { colors, radii, spacing, typography } from '../theme/tokens';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { TactileButton } from '../components/ui/TactileButton';
 import { ExerciseThumbnail } from '../components/exercises/ExerciseThumbnail';
+import { useToast } from '../components/ui/Toast';
+import { useConfirm } from '../components/ui/ConfirmDialog';
 import type { RootStackParamList } from '../navigation/types';
 
 type RouteT = RouteProp<RootStackParamList, 'WorkoutDetail'>;
@@ -49,6 +51,8 @@ type NavT = NativeStackNavigationProp<RootStackParamList>;
 export function WorkoutDetailScreen() {
   const route = useRoute<RouteT>();
   const nav = useNavigation<NavT>();
+  const { showToast } = useToast();
+  const { confirm, confirmChoice } = useConfirm();
   const [session, setSession] = useState<WorkoutSession | null>(route.params.session ?? null);
   const [exerciseMap, setExerciseMap] = useState<Map<string, Exercise>>(new Map());
   const [repeating, setRepeating] = useState(false);
@@ -114,35 +118,28 @@ export function WorkoutDetailScreen() {
       const svc = getServices();
       const active = await svc.workouts.getActiveSession();
       if (active) {
-        Alert.alert(
-          'Sessione già attiva',
-          `Hai già "${active.name}" in corso. Vuoi riprenderla o sostituirla?`,
-          [
-            { text: 'Annulla', style: 'cancel' },
-            {
-              text: 'Riprendi attuale',
-              onPress: () => nav.navigate('ActiveWorkout', { sessionId: active.id }),
-            },
-            {
-              text: 'Sostituisci',
-              style: 'destructive',
-              onPress: async () => {
-                await svc.workouts.discardSession(active.id);
-                const next = await svc.workouts.startSessionFromPastSession(session.id);
-                nav.navigate('ActiveWorkout', { sessionId: next.id });
-              },
-            },
-          ]
-        );
-        return;
+        const choice = await confirmChoice({
+          title: 'Sessione già attiva',
+          message: `Hai già "${active.name}" in corso. Vuoi riprenderla o sostituirla?`,
+          secondaryActionLabel: 'Riprendi attuale',
+          confirmLabel: 'Sostituisci',
+          destructive: true,
+        });
+        if (choice === 'secondary') {
+          nav.navigate('ActiveWorkout', { sessionId: active.id });
+          return;
+        }
+        if (choice !== 'confirm') return;
+        await svc.workouts.discardSession(active.id);
       }
       const next = await svc.workouts.startSessionFromPastSession(session.id);
       nav.navigate('ActiveWorkout', { sessionId: next.id });
     } catch (e) {
-      Alert.alert(
-        'Errore',
-        e instanceof Error ? e.message : 'Impossibile avviare la sessione.'
-      );
+      showToast({
+        title: 'Errore avvio sessione',
+        subtitle: e instanceof Error ? e.message : undefined,
+        type: 'error',
+      });
     } finally {
       setRepeating(false);
     }
@@ -158,7 +155,7 @@ export function WorkoutDetailScreen() {
     if (!session || groups.length === 0) return;
     const cleanName = tplName.trim();
     if (!cleanName) {
-      Alert.alert('Nome richiesto', 'Inserisci un nome per la scheda.');
+      showToast({ title: 'Nome richiesto', type: 'warning' });
       return;
     }
     setSavingTpl(true);
@@ -184,14 +181,18 @@ export function WorkoutDetailScreen() {
       await getServices().workouts.saveTemplate({
         id: templateId,
         name: cleanName,
-        description: session.notes || `Creata da "${session.name}"`,
+        description: deduplicateNoteSegments(session.notes) || `Creata da "${session.name}"`,
         estimatedMinutes: Math.max(20, Math.round((session.durationSec || 3000) / 60)),
         exercises,
       });
       setSaveTplOpen(false);
-      Alert.alert('Scheda salvata', `"${cleanName}" ora è disponibile nella sezione Allenamento.`);
+      showToast({ title: 'Scheda salvata', subtitle: cleanName });
     } catch (e) {
-      Alert.alert('Errore', e instanceof Error ? e.message : 'Impossibile salvare la scheda.');
+      showToast({
+        title: 'Errore salvataggio scheda',
+        subtitle: e instanceof Error ? e.message : undefined,
+        type: 'error',
+      });
     } finally {
       setSavingTpl(false);
     }
@@ -203,7 +204,7 @@ export function WorkoutDetailScreen() {
     const baseDate = session.startedAt ? new Date(session.startedAt) : new Date();
     setEditDate(Number.isNaN(baseDate.getTime()) ? toLocalDateString() : toLocalDateString(baseDate));
     setEditGym(session.gymName ?? '');
-    setEditNotes(session.notes ?? '');
+    setEditNotes(deduplicateNoteSegments(session.notes));
     setEditExclude1RM(Boolean(session.excludeFrom1RM));
     setEditOpen(true);
   };
@@ -211,7 +212,7 @@ export function WorkoutDetailScreen() {
   const handleSaveMeta = async () => {
     if (!session) return;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(editDate.trim())) {
-      Alert.alert('Data non valida', 'Usa il formato AAAA-MM-GG.');
+      showToast({ title: 'Data non valida', subtitle: 'Usa AAAA-MM-GG.', type: 'warning' });
       return;
     }
     setSavingMeta(true);
@@ -220,35 +221,35 @@ export function WorkoutDetailScreen() {
         name: editTitle.trim() || session.name,
         dateKey: editDate.trim(),
         gymName: editGym.trim(),
-        notes: editNotes.trim(),
+        notes: deduplicateNoteSegments(editNotes.trim()),
         excludeFrom1RM: editExclude1RM,
       });
       setSession(updated);
       setEditOpen(false);
+      showToast({ title: 'Allenamento aggiornato' });
     } catch (e) {
-      Alert.alert('Errore', e instanceof Error ? e.message : 'Impossibile salvare i dati.');
+      showToast({
+        title: 'Errore aggiornamento',
+        subtitle: e instanceof Error ? e.message : undefined,
+        type: 'error',
+      });
     } finally {
       setSavingMeta(false);
     }
   };
 
-  const handleDelete = () => {
+  const handleDelete = async () => {
     if (!session) return;
-    Alert.alert(
-      'Elimina allenamento',
-      `Vuoi eliminare definitivamente "${session.name}"?`,
-      [
-        { text: 'Annulla', style: 'cancel' },
-        {
-          text: 'Elimina',
-          style: 'destructive',
-          onPress: async () => {
-            await getServices().workouts.discardSession(session.id);
-            nav.goBack();
-          },
-        },
-      ]
-    );
+    const ok = await confirm({
+      title: 'Elimina allenamento',
+      message: `Vuoi eliminare definitivamente "${session.name}"?`,
+      confirmLabel: 'Elimina',
+      destructive: true,
+    });
+    if (!ok) return;
+    await getServices().workouts.discardSession(session.id);
+    showToast({ title: 'Allenamento eliminato', type: 'info' });
+    nav.goBack();
   };
 
   if (!session) {
@@ -285,7 +286,9 @@ export function WorkoutDetailScreen() {
                 </View>
               ) : null}
             </View>
-            {session.notes ? <Text style={styles.notesTxt}>{session.notes}</Text> : null}
+            {session.notes ? (
+              <Text style={styles.notesTxt}>{deduplicateNoteSegments(session.notes)}</Text>
+            ) : null}
           </View>
           <View style={styles.headerBtns}>
             <Pressable

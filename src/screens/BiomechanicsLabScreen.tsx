@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -29,6 +28,7 @@ import { ChipFilter } from '../components/ui/ChipFilter';
 import { MonoLabel } from '../components/ui/MonoLabel';
 import { ForceCurveChart } from '../components/charts/ForceCurveChart';
 import { LeverSchematicSvg } from '../components/charts/LeverSchematicSvg';
+import { useToast } from '../components/ui/Toast';
 import type { RootStackParamList } from '../navigation/types';
 
 type RouteT = RouteProp<RootStackParamList, 'BiomechanicsLab'>;
@@ -44,6 +44,7 @@ const RESISTANCE_OPTIONS: Array<{ type: ResistanceType; label: string }> = [
 export function BiomechanicsLabScreen() {
   const route = useRoute<RouteT>();
   const nav = useNavigation<NavT>();
+  const { showToast } = useToast();
 
   const [profileId, setProfileId] = useState<string | undefined>(route.params?.profileId);
   const [name, setName] = useState(
@@ -166,7 +167,7 @@ export function BiomechanicsLabScreen() {
 
   const handleSave = async () => {
     if (!name.trim()) {
-      Alert.alert('Nome richiesto', 'Inserisci un nome per identificare il macchinario.');
+      showToast({ title: 'Nome richiesto', subtitle: 'Inserisci il nome del macchinario.', type: 'warning' });
       return;
     }
     setSaving(true);
@@ -192,7 +193,7 @@ export function BiomechanicsLabScreen() {
         imageUri: route.params?.imageUri ?? null,
       });
       setProfileId(saved.id);
-      Alert.alert('Profilo salvato', `"${saved.name}" ora è disponibile offline nel convertitore di carico.`);
+      showToast({ title: 'Profilo salvato', subtitle: saved.name });
     } finally {
       setSaving(false);
     }

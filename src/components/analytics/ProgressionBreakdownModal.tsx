@@ -58,7 +58,7 @@ export function ProgressionBreakdownModal({
 
               <View style={styles.summaryRow}>
                 <Text style={styles.summaryLbl}>
-                  Media variazioni ({row.exercisesCount}{' '}
+                  Media pesata ({row.exercisesCount}{' '}
                   {row.exercisesCount === 1 ? 'esercizio' : 'esercizi'})
                 </Text>
                 <Text
@@ -101,6 +101,9 @@ export function ProgressionBreakdownModal({
                             </View>
                           ) : null}
                           <Text style={styles.sessTxt}>{ex.sessionsCount} sed.</Text>
+                          <View style={styles.weightBadge}>
+                            <Text style={styles.weightTxt}>peso {ex.weightPct}%</Text>
+                          </View>
                         </View>
                       </View>
                       <View style={styles.itemRight}>
@@ -266,6 +269,18 @@ const styles = StyleSheet.create({
   sessTxt: {
     fontSize: 11,
     color: colors.textMuted,
+    fontVariant: ['tabular-nums'],
+  },
+  weightBadge: {
+    backgroundColor: colors.accentMuted,
+    borderRadius: radii.sm,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+  },
+  weightTxt: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: colors.accent,
     fontVariant: ['tabular-nums'],
   },
   itemRight: {

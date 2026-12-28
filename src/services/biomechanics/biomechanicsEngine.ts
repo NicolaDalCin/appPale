@@ -1,6 +1,7 @@
 import type {
   BiomechanicsProfile,
   CurveProfileShape,
+  FitnessGoal,
   ForceCurveAnalysis,
   ForceCurvePoint,
   LoadConversionResult,
@@ -196,11 +197,29 @@ export type HypertrophyVerdictType =
   | 'slightly_better_target'
   | 'equivalent';
 
+export function getFitnessGoalLabelIt(goal: FitnessGoal): string {
+  switch (goal) {
+    case 'hypertrophy':
+      return 'Ipertrofia';
+    case 'aesthetics':
+      return 'Estetica / V-Taper';
+    case 'strength':
+      return 'Forza massima';
+    case 'recomp':
+      return 'Ricomposizione';
+    case 'longevity':
+      return 'Salute & Longevità';
+  }
+}
+
 export interface HypertrophyComparisonAdvice {
   verdictType: HypertrophyVerdictType;
   badgeLabel: string;
   sourceStrength: string;
   targetStrength: string;
+  goal: FitnessGoal;
+  sourceScore: number;
+  targetScore: number;
 }
 
 function evaluateHypertrophyTraits(
@@ -292,17 +311,74 @@ function evaluateHypertrophyTraits(
 }
 
 /**
+ * Punteggio numerico 1.0–10.0 per un esercizio in base all'obiettivo scelto
+ * (es. Ipertrofia/Estetica premiano tensione continua, stretch e stabilità;
+ * Forza massima premia sovraccarico libero e progressione assiale).
+ */
+export function scoreExerciseForGoal(
+  profile: BiomechanicsProfile,
+  analysis10: ForceCurveAnalysis,
+  goal: FitnessGoal = 'hypertrophy'
+): number {
+  const traits = evaluateHypertrophyTraits(profile, analysis10);
+  const n = `${profile.name} ${profile.exerciseName}`.toLowerCase();
+  const isFreeCompound =
+    profile.resistanceType === 'free_weight_tbar' &&
+    /\b(bench|panca|squat|deadlift|stacco|rdl|romanian|overhead|military|pull-?up|chin-?up|trazioni|t-?bar)\b/.test(
+      n
+    );
+  const isBayesian = n.includes('bayesian') || n.includes('dietro la schiena');
+  const isPreacherMachine =
+    (n.includes('preacher') || n.includes('scott')) &&
+    (profile.resistanceType === 'variable_cam' || n.includes('machine') || n.includes('macchina'));
+  const isPreacher = n.includes('preacher') || n.includes('scott');
+  const isCable = profile.resistanceType === 'cable_pulley';
+  const isStandingBarbellCurl =
+    n.includes('curl') && !isBayesian && !isPreacher && !n.includes('spider') && !n.includes('incline') && !isCable;
+
+  let score = 6.5;
+
+  if (goal === 'hypertrophy' || goal === 'aesthetics') {
+    score = 5.4 + traits.stabilityScore * 0.65 + traits.lengthenedScore * 0.85;
+    if (isBayesian) score = 9.1;
+    else if (isPreacherMachine) score = 9.0;
+    else if (isPreacher) score = 8.6;
+    else if (isStandingBarbellCurl) score = 7.2;
+    else if (goal === 'aesthetics' && /\b(lateral|laterali|rear delt|incline|inclinata|pulldown)\b/.test(n)) {
+      score += 0.6;
+    }
+  } else if (goal === 'strength') {
+    score = 5.5 + (isFreeCompound ? 3.2 : 0) + (traits.stabilityScore >= 3 ? 1.0 : 0.4);
+    if (profile.resistanceType === 'cable_pulley') score -= 0.7;
+    if (isBayesian) score = 6.2;
+    if (isStandingBarbellCurl) score = 7.4;
+  } else if (goal === 'recomp') {
+    score = 5.8 + traits.stabilityScore * 0.5 + (isFreeCompound ? 1.6 : 0.6) + traits.lengthenedScore * 0.4;
+  } else {
+    // longevity
+    score = 5.8 + traits.stabilityScore * 0.85 + (isCable ? 0.9 : 0) + (traits.curveBias === 'constant' ? 0.5 : 0);
+    if (isFreeCompound && /\b(deadlift|stacco|squat|behind the neck)\b/.test(n)) score -= 0.5;
+  }
+
+  return roundTo(clamp(score, 1.0, 10.0), 1);
+}
+
+/**
  * Genera una raccomandazione compatta orientata all'ipertrofia confrontando
- * profilo della curva di forza, stretch anatomico e stabilità tra A e B.
+ * profilo della curva di forza, stretch anatomico e stabilità tra A e B,
+ * più i punteggi numerici 1.0–10.0 adattati all'obiettivo utente.
  */
 export function compareHypertrophyProfiles(
   sourceProfile: BiomechanicsProfile,
   source10: ForceCurveAnalysis,
   targetProfile: BiomechanicsProfile,
-  target10: ForceCurveAnalysis
+  target10: ForceCurveAnalysis,
+  goal: FitnessGoal = 'hypertrophy'
 ): HypertrophyComparisonAdvice {
   const a = evaluateHypertrophyTraits(sourceProfile, source10);
   const b = evaluateHypertrophyTraits(targetProfile, target10);
+  const sourceScore = scoreExerciseForGoal(sourceProfile, source10, goal);
+  const targetScore = scoreExerciseForGoal(targetProfile, target10, goal);
 
   const isComplementary =
     a.curveBias !== b.curveBias || a.hasStretchAdvantage !== b.hasStretchAdvantage;
@@ -313,6 +389,9 @@ export function compareHypertrophyProfiles(
       badgeLabel: 'Alterna A & B',
       sourceStrength: a.strengthText,
       targetStrength: b.strengthText,
+      goal,
+      sourceScore,
+      targetScore,
     };
   }
 
@@ -327,6 +406,9 @@ export function compareHypertrophyProfiles(
       badgeLabel: `Leggermente superiore: ${winnerName}`,
       sourceStrength: a.strengthText,
       targetStrength: b.strengthText,
+      goal,
+      sourceScore,
+      targetScore,
     };
   }
 
@@ -335,6 +417,9 @@ export function compareHypertrophyProfiles(
     badgeLabel: 'Equivalenti',
     sourceStrength: a.strengthText,
     targetStrength: b.strengthText,
+    goal,
+    sourceScore,
+    targetScore,
   };
 }
 

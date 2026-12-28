@@ -8,7 +8,8 @@ export type MuscleGroupId =
   | 'triceps'
   | 'quads'
   | 'posterior'
-  | 'core_calves';
+  | 'core'
+  | 'calves';
 
 export interface MuscleGroupMeta {
   id: MuscleGroupId;
@@ -31,7 +32,7 @@ export const MUSCLE_GROUPS: MuscleGroupMeta[] = [
     label: 'Schiena',
     shortLabel: 'Schiena',
     color: '#38BDF8',
-    rawMuscles: ['lats', 'middle back', 'lower back', 'traps'],
+    rawMuscles: ['lats', 'middle back', 'traps'],
   },
   {
     id: 'shoulders',
@@ -69,11 +70,18 @@ export const MUSCLE_GROUPS: MuscleGroupMeta[] = [
     rawMuscles: ['hamstrings', 'glutes', 'adductors', 'abductors'],
   },
   {
-    id: 'core_calves',
-    label: 'Core e Polpacci',
-    shortLabel: 'Core/Polp.',
+    id: 'core',
+    label: 'Core',
+    shortLabel: 'Core',
     color: '#94A3B8',
-    rawMuscles: ['abdominals', 'calves'],
+    rawMuscles: ['abdominals', 'obliques', 'lower back'],
+  },
+  {
+    id: 'calves',
+    label: 'Polpacci',
+    shortLabel: 'Polpacci',
+    color: '#F472B6',
+    rawMuscles: ['calves'],
   },
 ];
 
@@ -202,8 +210,8 @@ export function matchesEquipmentFilter(
 }
 
 export function mapRawMuscleToGroup(rawMuscle?: string | null): MuscleGroupId {
-  if (!rawMuscle) return 'core_calves';
-  return RAW_TO_GROUP[rawMuscle.trim().toLowerCase()] ?? 'core_calves';
+  if (!rawMuscle) return 'core';
+  return RAW_TO_GROUP[rawMuscle.trim().toLowerCase()] ?? 'core';
 }
 
 export function getPrimaryMuscleGroup(
@@ -339,42 +347,51 @@ export function inferMuscleAndEquipmentFromName(title: string): {
   // Attrezzatura (priorità esplicita alle parentesi nel titolo)
   const equipment = extractEquipmentFromTitle(title) ?? 'machine';
 
+  // Rimuove qualificatori di appoggio (es. "con petto appoggiato", "chest-supported") prima di valutare il muscolo target
+  const movementText = n
+    .replace(
+      /\b(con\s+petto\s+appoggiato|petto\s+appoggiato|in\s+appoggio\s+(?:al\s+)?petto|appoggiato\s+(?:al\s+)?petto|chest[\s-]?supported)\b/g,
+      ' '
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+
   // 1) Spalle (PRIMA di lats per evitare match di "lat" dentro "laterali"!)
   if (
     /\b(alzate laterali|lateral raise|alzate frontali|front raise|military|shoulder press|lento avanti|arnold|overhead press|ohp|face pull|rear delt|reverse fly|alzate posteriori|y-?raise|spalle|deltoid|deltoidi|upright row|tirate al mento|spinte.*spalle|shoulder)\b/.test(
-      n
+      movementText
     )
   ) {
     return { muscle: 'shoulders', secondary: ['triceps', 'traps'], equipment };
   }
 
   // 2) Addome / Core
-  if (/\b(crunch|plank|sit-?up|leg raise|knee raise|ab wheel|russian twist|pallof|abs|addom|addomin|core)\b/.test(n)) {
+  if (/\b(crunch|plank|sit-?up|leg raise|knee raise|ab wheel|russian twist|pallof|abs|addom|addomin|obliqu|core)\b/.test(movementText)) {
     return { muscle: 'abdominals', secondary: [], equipment };
   }
 
   // 3) Gambe (prima di biceps per "leg curl" e di chest per "leg press")
-  if (/\b(leg curl|hamstring curl|femorali|hamstring|nordic|rdl|romanian|stacco rumeno|stiff-?leg|good morning)\b/.test(n)) {
+  if (/\b(leg curl|hamstring curl|femorali|hamstring|nordic|rdl|romanian|stacco rumeno|stiff-?leg|good morning)\b/.test(movementText)) {
     return { muscle: 'hamstrings', secondary: ['glutes', 'lower back'], equipment };
   }
-  if (/\b(hip thrust|glute bridge|glutei|glutes|glute|kickback.*glute)\b/.test(n)) {
+  if (/\b(hip thrust|glute bridge|glutei|glutes|glute|kickback.*glute)\b/.test(movementText)) {
     return { muscle: 'glutes', secondary: ['hamstrings'], equipment };
   }
-  if (/\b(calf|calves|polpacc|soleus|gastrocnem)\b/.test(n)) {
+  if (/\b(calf|calves|polpacc|soleus|gastrocnem)\b/.test(movementText)) {
     return { muscle: 'calves', secondary: [], equipment };
   }
-  if (/\b(abductor|abduttori|abduzione anca)\b/.test(n)) {
+  if (/\b(abductor|abduttori|abduzione anca)\b/.test(movementText)) {
     return { muscle: 'abductors', secondary: ['glutes'], equipment };
   }
-  if (/\b(adductor|adduttori|adduzione anca)\b/.test(n)) {
+  if (/\b(adductor|adduttori|adduzione anca)\b/.test(movementText)) {
     return { muscle: 'adductors', secondary: [], equipment };
   }
-  if (/\b(deadlift|stacco|sumo deadlift)\b/.test(n)) {
+  if (/\b(deadlift|stacco|sumo deadlift)\b/.test(movementText)) {
     return { muscle: 'hamstrings', secondary: ['glutes', 'lower back'], equipment };
   }
   if (
     /\b(squat|leg press|pressa|leg extension|knee extension|affondi|lunge|split squat|bulgarian|bulgaro|step-?up|pendulum|hack squat|sissy|quadricip|quads)\b/.test(
-      n
+      movementText
     )
   ) {
     return { muscle: 'quadriceps', secondary: ['glutes'], equipment };
@@ -383,76 +400,78 @@ export function inferMuscleAndEquipmentFromName(title: string): {
   // 4) Tricipiti (prima di chest per "jm press" / "french press")
   if (
     /\b(tricep|triceps|tricipit|pushdown|push down|french press|skull\s?crusher|katana|jm press|overhead.*extension|estensioni.*tricip|kickback|close-?grip bench)\b/.test(
-      n
+      movementText
     )
   ) {
     return { muscle: 'triceps', secondary: [], equipment };
   }
 
   // 5) Bicipiti / Avambracci
-  if (/\b(wrist curl|reverse curl.*forearm|avambracc|forearm|farmer|grip)\b/.test(n)) {
+  if (/\b(wrist curl|reverse curl.*forearm|avambracc|forearm|farmer|grip)\b/.test(movementText)) {
     return { muscle: 'forearms', secondary: ['biceps'], equipment };
   }
-  if (/\b(bicep|biceps|bicipit|preacher|scott|bayesian|spider curl|hammer curl|concentration curl|curl)\b/.test(n)) {
+  if (/\b(bicep|biceps|bicipit|preacher|scott|bayesian|spider curl|hammer curl|concentration curl|curl)\b/.test(movementText)) {
     return { muscle: 'biceps', secondary: ['forearms'], equipment };
   }
 
-  // 6) Petto
+  // 6) Schiena PRIMA di Petto (così "Rematore T Bar con Petto Appoggiato" / "Chest-Supported Row" -> lats!)
+  if (/\b(shrug|scrollate|trapez|traps)\b/.test(movementText)) {
+    return { muscle: 'traps', secondary: ['shoulders'], equipment };
+  }
+  if (/\b(hyperextension|iperestensioni|back extension|lombar|lower back)\b/.test(movementText)) {
+    return { muscle: 'lower back', secondary: ['glutes', 'hamstrings'], equipment };
+  }
+  if (
+    /\b(pulldowns?|pull-?downs?|lat\s+pull|lat\s+machine|pull-?ups?|chin-?ups?|trazioni|pullover|iliac)\b/.test(
+      movementText
+    )
+  ) {
+    return { muscle: 'lats', secondary: ['biceps', 'middle back'], equipment };
+  }
+  if (/\b(row|rows|rematore|pulley|t[\s-]?bar|high row|low row|schiena|dorsal|back)\b/.test(movementText)) {
+    return { muscle: 'lats', secondary: ['middle back', 'biceps'], equipment };
+  }
+
+  // 7) Petto (su movementText privo di "con petto appoggiato")
   if (
     /\b(panca|bench|chest|petto|pettorali|croci|fly|flye|pec deck|pec fly|crossover|cross-?over|push-?up|piegamenti|flessioni|dips?|chest press|spinte.*pett|incline press)\b/.test(
-      n
+      movementText
     )
   ) {
     return { muscle: 'chest', secondary: ['shoulders', 'triceps'], equipment };
   }
 
-  // 7) Schiena (trapezi, lombari, dorsali, centro schiena)
-  if (/\b(shrug|scrollate|trapez|traps)\b/.test(n)) {
-    return { muscle: 'traps', secondary: ['shoulders'], equipment };
-  }
-  if (/\b(hyperextension|iperestensioni|back extension|lombar|lower back)\b/.test(n)) {
-    return { muscle: 'lower back', secondary: ['glutes', 'hamstrings'], equipment };
-  }
-  if (
-    /\b(pulldowns?|pull-?downs?|lat\s+pull|lat\s+machine|pull-?ups?|chin-?ups?|trazioni|pullover|iliac)\b/.test(
-      n
-    )
-  ) {
-    return { muscle: 'lats', secondary: ['biceps', 'middle back'], equipment };
-  }
-  if (/\b(row|rematore|pulley|t-?bar|high row|low row|chest-?supported|schiena|dorsal|back)\b/.test(n)) {
-    return { muscle: 'middle back', secondary: ['lats', 'biceps'], equipment };
-  }
-
   // Fallback sensato: mai 'other'
-  if (/\b(press|spinta)\b/.test(n)) {
+  if (/\b(press|spinta)\b/.test(movementText)) {
     return { muscle: 'chest', secondary: ['shoulders'], equipment };
   }
-  return { muscle: 'middle back', secondary: [], equipment };
+  return { muscle: 'lats', secondary: [], equipment };
 }
 
-export type RadarAxisId = 'back' | 'chest' | 'abs' | 'shoulders' | 'arms' | 'legs';
+export type RadarAxisId = 'back' | 'chest' | 'core' | 'shoulders' | 'arms' | 'legs' | 'calves';
 
 export interface RadarAxisMeta {
   id: RadarAxisId;
   label: string;
 }
 
-// Ordine esagonale orario partendo dall'alto
+// Ordine poligonale orario su 7 assi (Core e Polpacci separati)
 export const RADAR_AXES: RadarAxisMeta[] = [
   { id: 'back', label: 'Schiena' },
   { id: 'chest', label: 'Petto' },
-  { id: 'abs', label: 'Addome' },
-  { id: 'shoulders', label: 'Spalle' },
-  { id: 'arms', label: 'Braccia' },
+  { id: 'core', label: 'Core' },
+  { id: 'calves', label: 'Polpacci' },
   { id: 'legs', label: 'Gambe' },
+  { id: 'arms', label: 'Braccia' },
+  { id: 'shoulders', label: 'Spalle' },
 ];
 
 export function mapRawMuscleToRadarAxis(rawMuscle?: string | null): RadarAxisId {
   const m = (rawMuscle ?? '').trim().toLowerCase();
   if (m === 'chest') return 'chest';
-  if (m === 'lats' || m === 'middle back' || m === 'lower back' || m === 'traps') return 'back';
-  if (m === 'abdominals') return 'abs';
+  if (m === 'lats' || m === 'middle back' || m === 'traps') return 'back';
+  if (m === 'abdominals' || m === 'obliques' || m === 'lower back') return 'core';
+  if (m === 'calves') return 'calves';
   if (m === 'shoulders' || m === 'neck') return 'shoulders';
   if (m === 'biceps' || m === 'triceps' || m === 'forearms') return 'arms';
   return 'legs';

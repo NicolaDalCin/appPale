@@ -136,6 +136,9 @@ export interface NutritionRepository {
     toDate: string,
     mealType: NutritionEntry['mealType']
   ): Promise<number>;
+  listRecentDailyTotals(
+    days?: number
+  ): Promise<Array<{ logDate: string; calories: number; proteinG: number; carbsG: number; fatG: number }>>;
 }
 
 export interface BiomechanicsRepository {
@@ -150,7 +153,9 @@ export interface BiomechanicsRepository {
 
 export interface ProgressRepository {
   listBodyMetrics(limit?: number): Promise<BodyMetric[]>;
+  getBodyMetricByDate(recordedAt: string): Promise<BodyMetric | null>;
   saveBodyMetric(input: Omit<BodyMetric, 'id'> & { id?: string }): Promise<BodyMetric>;
+  upsertWeightForDate(recordedAt: string, weightKg: number): Promise<void>;
   deleteBodyMetric(id: string): Promise<void>;
 
   listPhotos(pose?: PhotoPose | 'all'): Promise<ProgressPhoto[]>;
@@ -167,7 +172,9 @@ export interface ProgressRepository {
 export interface ProfileRepository {
   getProfile(): Promise<UserProfile>;
   updateProfile(
-    patch: Partial<Pick<UserProfile, 'displayName' | 'username' | 'defaultGymName'>>
+    patch: Partial<
+      Pick<UserProfile, 'displayName' | 'username' | 'defaultGymName' | 'fitnessGoal' | 'sex' | 'heightCm'>
+    >
   ): Promise<UserProfile>;
 }
 

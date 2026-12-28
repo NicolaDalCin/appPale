@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
   Modal,
   Pressable,
   ScrollView,
@@ -26,9 +25,13 @@ import {
 } from 'lucide-react-native';
 import { getServices } from '../services';
 import {
+  detectPerformanceAnomaly,
   detectSetPRs,
+  estimateE1RM,
   updateBaselineWithSet,
+  type AnomalyCheckResult,
   type ExerciseBaseline,
+  type HistoricalSetEntry,
   type PRReward,
 } from '../services/analytics/progressionEngine';
 import type {
@@ -45,6 +48,9 @@ import { TactileButton } from '../components/ui/TactileButton';
 import { ExerciseThumbnail } from '../components/exercises/ExerciseThumbnail';
 import { ExercisePickerModal } from '../components/exercises/ExercisePickerModal';
 import { PRRewardToast } from '../components/workout/PRRewardToast';
+import { AnomalyCheckModal } from '../components/workout/AnomalyCheckModal';
+import { useToast } from '../components/ui/Toast';
+import { useConfirm } from '../components/ui/ConfirmDialog';
 import type { RootStackParamList } from '../navigation/types';
 
 type RouteT = RouteProp<RootStackParamList, 'ActiveWorkout'>;
@@ -59,7 +65,13 @@ interface ExerciseGroup {
 export function ActiveWorkoutScreen() {
   const route = useRoute<RouteT>();
   const nav = useNavigation<NavT>();
+  const { showToast } = useToast();
+  const { confirm } = useConfirm();
   const [session, setSession] = useState<WorkoutSession | null>(null);
+  const [allHistorySets, setAllHistorySets] = useState<HistoricalSetEntry[]>([]);
+  const [anomaly, setAnomaly] = useState<AnomalyCheckResult | null>(null);
+  const [anomalySet, setAnomalySet] = useState<WorkoutSet | null>(null);
+  const [checkedAnomalyExIds, setCheckedAnomalyExIds] = useState<Record<string, boolean>>({});
   const [elapsedSec, setElapsedSec] = useState(0);
   const [restLeftSec, setRestLeftSec] = useState(0);
   const [restRunning, setRestRunning] = useState(false);
@@ -97,10 +109,12 @@ export function ActiveWorkoutScreen() {
     }
     setSession(s);
 
-    const [summaryMap, catalog] = await Promise.all([
+    const [summaryMap, catalog, histSets] = await Promise.all([
       svc.workouts.getExerciseSummaryMap(),
-      svc.exercises.search({ limit: 1200 }),
+      svc.exercises.search({ limit: 2000 }),
+      svc.workouts.getAllCompletedSetsWithDate(),
     ]);
+    setAllHistorySets(histSets);
     const exMap = new Map<string, Exercise>();
     for (const ex of catalog) exMap.set(ex.id, ex);
     setExerciseMap(exMap);
@@ -234,6 +248,24 @@ export function ActiveWorkoutScreen() {
           ...prev,
           [saved.exerciseId]: updateBaselineWithSet(prev[saved.exerciseId], saved),
         }));
+
+        if (!checkedAnomalyExIds[saved.exerciseId]) {
+          const found = detectPerformanceAnomaly(
+            {
+              exerciseId: saved.exerciseId,
+              exerciseName: saved.exerciseName,
+              currentE1RM: estimateE1RM(saved.weightKg, saved.reps),
+              gymName: session.gymName,
+            },
+            allHistorySets,
+            session.id
+          );
+          if (found) {
+            setCheckedAnomalyExIds((prev) => ({ ...prev, [saved.exerciseId]: true }));
+            setAnomalySet(saved);
+            setAnomaly(found);
+          }
+        }
       }
 
       setRestLeftSec(saved.restSeconds || 90);
@@ -274,42 +306,36 @@ export function ActiveWorkoutScreen() {
   const handleFinish = async () => {
     if (!session) return;
     const doneCount = session.sets.filter((s) => s.completed).length;
-    Alert.alert(
-      'Concludi allenamento',
-      doneCount > 0
-        ? `Hai completato ${doneCount} serie. Vuoi salvare la sessione?`
-        : 'Nessuna serie segnata come completata. Vuoi salvare comunque?',
-      [
-        { text: 'Annulla', style: 'cancel' },
-        {
-          text: 'Salva e chiudi',
-          onPress: async () => {
-            const finished = await getServices().workouts.finishSession(session.id);
-            setFinishSummary({
-              durationSec: finished.durationSec,
-              totalVolumeKg: finished.totalVolumeKg,
-              setsDone: doneCount,
-              prs: sessionPRs,
-            });
-          },
-        },
-      ]
-    );
+    const ok = await confirm({
+      title: 'Concludi allenamento',
+      message:
+        doneCount > 0
+          ? `Hai completato ${doneCount} serie. Vuoi salvare la sessione?`
+          : 'Nessuna serie segnata come completata. Vuoi salvare comunque?',
+      confirmLabel: 'Salva e chiudi',
+    });
+    if (!ok) return;
+    const finished = await getServices().workouts.finishSession(session.id);
+    setFinishSummary({
+      durationSec: finished.durationSec,
+      totalVolumeKg: finished.totalVolumeKg,
+      setsDone: doneCount,
+      prs: sessionPRs,
+    });
   };
 
-  const handleDiscard = () => {
+  const handleDiscard = async () => {
     if (!session) return;
-    Alert.alert('Elimina sessione', 'Tutti i dati di questa sessione attiva verranno rimossi.', [
-      { text: 'Annulla', style: 'cancel' },
-      {
-        text: 'Elimina',
-        style: 'destructive',
-        onPress: async () => {
-          await getServices().workouts.discardSession(session.id);
-          nav.goBack();
-        },
-      },
-    ]);
+    const ok = await confirm({
+      title: 'Elimina sessione',
+      message: 'Tutti i dati di questa sessione attiva verranno rimossi.',
+      confirmLabel: 'Elimina',
+      destructive: true,
+    });
+    if (!ok) return;
+    await getServices().workouts.discardSession(session.id);
+    showToast({ title: 'Sessione eliminata', type: 'info' });
+    nav.goBack();
   };
 
   if (!session) {
@@ -612,6 +638,46 @@ export function ActiveWorkoutScreen() {
           </SurfaceCard>
         </View>
       </Modal>
+
+      <AnomalyCheckModal
+        anomaly={anomaly}
+        onExclude={async () => {
+          if (session) {
+            await getServices().workouts.updateSessionMetadata(session.id, {
+              excludeFrom1RM: true,
+            });
+            setSession((prev) => (prev ? { ...prev, excludeFrom1RM: true } : prev));
+            showToast({ title: 'Sessione esclusa dal calcolo 1RM', type: 'info' });
+          }
+          setAnomaly(null);
+          setAnomalySet(null);
+        }}
+        onChangeGym={async (newGym) => {
+          if (session) {
+            await getServices().workouts.updateSessionMetadata(session.id, {
+              gymName: newGym,
+            });
+            await getServices().profile.updateProfile({ defaultGymName: newGym });
+            setSession((prev) => (prev ? { ...prev, gymName: newGym } : prev));
+            showToast({ title: `Palestra impostata: ${newGym}`, type: 'info' });
+          }
+          setAnomaly(null);
+          setAnomalySet(null);
+        }}
+        onScaleWeight={async (factor) => {
+          if (anomalySet) {
+            const nextWeight = Math.round(anomalySet.weightKg * factor * 20) / 20;
+            await updateSet({ ...anomalySet, weightKg: nextWeight }, false);
+            showToast({ title: `Peso corretto a ${nextWeight} kg` });
+          }
+          setAnomaly(null);
+          setAnomalySet(null);
+        }}
+        onKeep={() => {
+          setAnomaly(null);
+          setAnomalySet(null);
+        }}
+      />
     </SafeAreaView>
   );
 }

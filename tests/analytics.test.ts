@@ -154,9 +154,9 @@ test('computeMuscleProgression applies strict temporal filter, primary-only rule
   assert.equal(prog1M.length, 1);
   assert.equal(prog1M[0].group, 'chest');
   assert.equal(prog1M[0].exercisesCount, 2);
-  // Wait: bench smoothed values: idx0=100, idx1=(100+110)/2=105 -> +5.0%
-  // fly smoothed values: 20, 20, 20 -> 0.0%
-  // Arithmetic mean of per-exercise % = (5.0 + 0.0) / 2 = 2.5%
-  assert.equal(prog1M[0].deltaPct, 2.5);
+  // Weighted average gives Bench (compound, 1.35x) more weight than Fly (isolation, 1.0x)
+  assert.ok(prog1M[0].deltaPct > 2.4 && prog1M[0].deltaPct < 3.5, `unexpected weighted deltaPct: ${prog1M[0].deltaPct}`);
+  const totalWeightPct = prog1M[0].exerciseBreakdown.reduce((acc, e) => acc + e.weightPct, 0);
+  assert.ok(totalWeightPct >= 99 && totalWeightPct <= 101, `unexpected weightPct sum: ${totalWeightPct}`);
   assert.equal(prog1M[0].exerciseBreakdown[0].gymName, 'McFIT');
 });

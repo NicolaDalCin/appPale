@@ -1,6 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import {
-  Alert,
   FlatList,
   Modal,
   Pressable,
@@ -47,12 +46,16 @@ import { EmptyState } from '../components/ui/EmptyState';
 import { ExerciseThumbnail } from '../components/exercises/ExerciseThumbnail';
 import { EquipmentFilterSheet } from '../components/exercises/EquipmentFilterSheet';
 import { MuscleFilterSheet } from '../components/exercises/MuscleFilterSheet';
+import { useToast } from '../components/ui/Toast';
+import { useConfirm } from '../components/ui/ConfirmDialog';
 import type { RootStackParamList } from '../navigation/types';
 
 type RootNav = NativeStackNavigationProp<RootStackParamList>;
 
 export function ExercisesScreen() {
   const nav = useNavigation<RootNav>();
+  const { showToast } = useToast();
+  const { confirm } = useConfirm();
   const [tab, setTab] = useState<'library' | 'bio'>('library');
 
   // Library state
@@ -108,7 +111,7 @@ export function ExercisesScreen() {
 
   const handleCreateCustom = async () => {
     if (!customName.trim()) {
-      Alert.alert('Nome richiesto', 'Inserisci il nome dell’esercizio.');
+      showToast({ title: 'Nome richiesto', type: 'warning' });
       return;
     }
     await getServices().exercises.createCustom({
@@ -132,18 +135,17 @@ export function ExercisesScreen() {
     loadMeta();
   };
 
-  const handleDeleteProfile = (p: BiomechanicsProfile) => {
-    Alert.alert('Elimina profilo', `Rimuovere "${p.name}"?`, [
-      { text: 'Annulla', style: 'cancel' },
-      {
-        text: 'Elimina',
-        style: 'destructive',
-        onPress: async () => {
-          await getServices().biomechanics.deleteProfile(p.id);
-          loadMeta();
-        },
-      },
-    ]);
+  const handleDeleteProfile = async (p: BiomechanicsProfile) => {
+    const ok = await confirm({
+      title: 'Elimina profilo',
+      message: `Rimuovere "${p.name}"?`,
+      confirmLabel: 'Elimina',
+      destructive: true,
+    });
+    if (!ok) return;
+    await getServices().biomechanics.deleteProfile(p.id);
+    showToast({ title: 'Profilo eliminato', type: 'info' });
+    loadMeta();
   };
 
   const equipLabel =

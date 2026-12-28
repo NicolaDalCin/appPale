@@ -73,6 +73,38 @@ async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
   } catch {
     // Colonna già presente
   }
+  try {
+    await db.execAsync("ALTER TABLE user_profile ADD COLUMN fitness_goal TEXT NOT NULL DEFAULT 'hypertrophy';");
+  } catch {
+    // Colonna già presente
+  }
+  try {
+    await db.execAsync("ALTER TABLE user_profile ADD COLUMN sex TEXT NOT NULL DEFAULT 'male';");
+  } catch {
+    // Colonna già presente
+  }
+  try {
+    await db.execAsync('ALTER TABLE user_profile ADD COLUMN height_cm REAL;');
+  } catch {
+    // Colonna già presente
+  }
+
+  // Fix esplicito esercizi errati come "Rematore T Bar con Petto Appoggiato" finiti in Petto
+  const misclassifiedRows = await db.getAllAsync<{ id: string; name: string }>(
+    "SELECT id, name FROM exercises WHERE LOWER(primary_muscle) = 'chest'"
+  );
+  for (const row of misclassifiedRows) {
+    if (/rematore|t[\s-]?bar|chest[\s-]?supported.*row|row.*petto\s+appoggiato/i.test(row.name)) {
+      await db.runAsync(
+        `UPDATE exercises
+         SET primary_muscle = 'lats',
+             primary_muscles = '["lats"]',
+             movement_pattern = 'horizontal_pull'
+         WHERE id = ?`,
+        [row.id]
+      );
+    }
+  }
 
   // Inserimento idempotente esercizi moderni mancanti da free-exercise-db
   for (const ex of CUSTOM_SEED_EXERCISES) {
@@ -261,6 +293,43 @@ async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
       );
     }
   }
+  // Backfill `body_measurements` unificata dalla tabella legacy `body_metrics` (solo se vuota)
+  const bmCount = await db.getFirstAsync<{ cnt: number }>(
+    'SELECT COUNT(*) as cnt FROM body_measurements'
+  );
+  if ((bmCount?.cnt ?? 0) === 0) {
+    const legacyRows = await db.getAllAsync<{
+      id: string;
+      recorded_at: string;
+      weight_kg: number | null;
+      waist_cm: number | null;
+      chest_cm: number | null;
+      arm_cm: number | null;
+      thigh_cm: number | null;
+      hips_cm: number | null;
+      shoulders_cm: number | null;
+      note: string;
+    }>('SELECT * FROM body_metrics ORDER BY recorded_at ASC');
+    for (const r of legacyRows) {
+      await db.runAsync(
+        `INSERT OR IGNORE INTO body_measurements
+          (id, recorded_at, weight_kg, waist_cm, neck_cm, hips_cm, chest_cm, shoulders_cm, arm_cm, thigh_cm, calf_cm, note)
+         VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, NULL, ?)`,
+        [
+          r.id,
+          r.recorded_at,
+          r.weight_kg,
+          r.waist_cm,
+          r.hips_cm,
+          r.chest_cm,
+          r.shoulders_cm,
+          r.arm_cm,
+          r.thigh_cm,
+          r.note ?? '',
+        ]
+      );
+    }
+  }
 }
 
 async function createSchema(db: SQLite.SQLiteDatabase): Promise<void> {
@@ -276,6 +345,9 @@ async function createSchema(db: SQLite.SQLiteDatabase): Promise<void> {
       username TEXT NOT NULL,
       friend_code TEXT NOT NULL,
       default_gym_name TEXT NOT NULL DEFAULT '',
+      fitness_goal TEXT NOT NULL DEFAULT 'hypertrophy',
+      sex TEXT NOT NULL DEFAULT 'male',
+      height_cm REAL,
       goal_calories INTEGER NOT NULL DEFAULT 2400,
       goal_protein_g INTEGER NOT NULL DEFAULT 165,
       goal_carbs_g INTEGER NOT NULL DEFAULT 260,
@@ -440,6 +512,22 @@ async function createSchema(db: SQLite.SQLiteDatabase): Promise<void> {
       note TEXT NOT NULL DEFAULT ''
     );
     CREATE INDEX IF NOT EXISTS idx_metrics_date ON body_metrics(recorded_at);
+
+    CREATE TABLE IF NOT EXISTS body_measurements (
+      id TEXT PRIMARY KEY NOT NULL,
+      recorded_at TEXT NOT NULL UNIQUE,
+      weight_kg REAL,
+      waist_cm REAL,
+      neck_cm REAL,
+      hips_cm REAL,
+      chest_cm REAL,
+      shoulders_cm REAL,
+      arm_cm REAL,
+      thigh_cm REAL,
+      calf_cm REAL,
+      note TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_body_measurements_date ON body_measurements(recorded_at);
 
     CREATE TABLE IF NOT EXISTS progress_photos (
       id TEXT PRIMARY KEY NOT NULL,

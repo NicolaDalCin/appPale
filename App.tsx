@@ -5,6 +5,8 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { initServices } from './src/services';
 import { AppNavigator } from './src/navigation/AppNavigator';
+import { ToastProvider } from './src/components/ui/Toast';
+import { ConfirmProvider } from './src/components/ui/ConfirmDialog';
 import { colors, spacing, typography } from './src/theme/tokens';
 
 export default function App() {
@@ -24,7 +26,11 @@ export default function App() {
       <SafeAreaProvider>
         <StatusBar style="light" backgroundColor={colors.bg} />
         {ready ? (
-          <AppNavigator />
+          <ToastProvider>
+            <ConfirmProvider>
+              <AppNavigator />
+            </ConfirmProvider>
+          </ToastProvider>
         ) : (
           <View style={styles.splash}>
             <Text style={styles.brand}>IRONTRACK</Text>

@@ -303,7 +303,8 @@ export function MuscleIconSvg({
     triceps: { muscleId: 'triceps', view: 'back' },
     quads: { muscleId: 'quadriceps', view: 'front' },
     posterior: { muscleId: 'hamstrings', view: 'back' },
-    core_calves: { muscleId: 'abdominals', view: 'front' },
+    core: { muscleId: 'abdominals', view: 'front' },
+    calves: { muscleId: 'calves', view: 'back' },
   };
   const cfg = map[group] ?? map.chest;
   return (

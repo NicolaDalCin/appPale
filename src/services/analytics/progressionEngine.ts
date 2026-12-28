@@ -101,6 +101,27 @@ export interface ExerciseProgressionItem {
   deltaPct: number;
   deltaKg: number;
   sessionsCount: number;
+  weightPct: number;
+  lastSessionDate: string;
+}
+
+export interface ExerciseDeltaSummary {
+  gymName: string;
+  baselineE1RM: number;
+  currentE1RM: number;
+  deltaPct: number;
+  sessionsCount: number;
+}
+
+export interface AnomalyCheckResult {
+  exerciseId: string;
+  exerciseName: string;
+  gymName: string;
+  currentE1RM: number;
+  avgRecentE1RM: number;
+  deltaPct: number;
+  direction: 'drop' | 'spike';
+  priorSessionsCount: number;
 }
 
 export interface MuscleProgressionRow {
@@ -443,11 +464,18 @@ export function computeMuscleVolumeDistribution(
  * 2) Distretto PRINCIPALE dell'esercizio (i secondari non entrano mai nel calcolo 1RM);
  * 3) Confronto a parità di esercizio E palestra (gymName) escludendo le sedute marcate `excludeFrom1RM`;
  * 4) Filtro temporale rigoroso: mostra SOLO distretti con almeno 1 esercizio che ha ≥2 sedute valide nel periodo;
- * 5) Media aritmetica semplice delle variazioni % per singolo esercizio (mai media dei kg grezzi).
+ * 5) Media PESATA delle variazioni % per singolo esercizio in base a:
+ *    - Numero di sedute valide (`sqrt(sessions)`)
+ *    - Recency (decay esponenziale rispetto alla data dell'ultima seduta)
+ *    - Varianti dello stesso pattern motorio (scalate per `1 / numero_varianti` così 3 croci non pesano il triplo della panca)
+ *    - Multiarticolari leggermente privilegiati (`1.35x` rispetto a isolamenti `1.0x`).
  */
 export function computeMuscleProgression(
   sets: HistoricalSetEntry[],
-  exerciseLookup: Map<string, Pick<Exercise, 'name' | 'primaryMuscles'>>,
+  exerciseLookup: Map<
+    string,
+    Pick<Exercise, 'name' | 'primaryMuscles'> & { mechanic?: string | null; force?: string | null }
+  >,
   monthsWindow: ProgressionWindowMonths,
   now: Date = new Date()
 ): MuscleProgressionRow[] {
@@ -457,8 +485,8 @@ export function computeMuscleProgression(
   const graceStartKey = toDateKey(
     new Date(cutoffDate.getTime() - 21 * 24 * 60 * 60 * 1000).toISOString()
   );
+  const halfLifeDays = Math.max(21, monthsWindow * 15);
 
-  // Raggruppa per (exerciseId, gymKey) -> seduta -> bestE1RM
   const byBucketSession = new Map<
     string,
     {
@@ -494,16 +522,23 @@ export function computeMuscleProgression(
     }
   }
 
+  interface RawCandidate {
+    item: Omit<ExerciseProgressionItem, 'weightPct'>;
+    patternKey: string;
+    isCompound: boolean;
+    sessionFactor: number;
+    recencyFactor: number;
+  }
+
   const byGroup = new Map<
     MuscleGroupId,
-    { items: ExerciseProgressionItem[]; usedFallback: boolean; sessions: number }
+    { candidates: RawCandidate[]; usedFallback: boolean; sessions: number }
   >();
 
   for (const bucket of byBucketSession.values()) {
     const exMeta = exerciseLookup.get(bucket.exerciseId);
     if (!exMeta || !exMeta.primaryMuscles?.length) continue;
 
-    // SOLO muscolo primario
     const primaryGroup = mapRawMuscleToGroup(exMeta.primaryMuscles[0]);
     const timeline = Array.from(bucket.sessions.values()).sort((a, b) =>
       a.dateKey.localeCompare(b.dateKey)
@@ -517,7 +552,6 @@ export function computeMuscleProgression(
       }
     }
 
-    // Filtro temporale rigoroso: almeno 2 sedute valide effettivamente svolte nella finestra
     if (inWindowIndices.length < 2) continue;
 
     const rawValues = timeline.map((t) => t.bestE1RM);
@@ -529,7 +563,6 @@ export function computeMuscleProgression(
     const currentIdx = inWindowIndices[inWindowIndices.length - 1];
     const currentPoint = smoothed[currentIdx];
 
-    // Preferisci una baseline appena precedente al cutoff (entro 21 gg), altrimenti la prima seduta nella finestra
     let baselineIdx = -1;
     let usedFallback = false;
     for (let i = currentIdx - 1; i >= 0; i--) {
@@ -550,20 +583,51 @@ export function computeMuscleProgression(
 
     const deltaKg = round1(currentPoint.value - baselinePoint.value);
     const deltaPct = round1((deltaKg / baselinePoint.value) * 100);
+    const lastSessionDate = timeline[currentIdx].dateKey;
+    const daysSinceLast = Math.max(
+      0,
+      (now.getTime() - new Date(`${lastSessionDate}T12:00:00Z`).getTime()) / 86400000
+    );
+    const recencyFactor = Math.max(0.25, Math.exp(-Math.LN2 * (daysSinceLast / halfLifeDays)));
+    const sessionFactor = Math.sqrt(inWindowIndices.length);
 
-    const entry: ExerciseProgressionItem = {
-      exerciseId: bucket.exerciseId,
-      exerciseName: exMeta.name || timeline[0].exerciseName,
-      gymName: bucket.gymName || undefined,
-      baselineE1RM: baselinePoint.value,
-      currentE1RM: currentPoint.value,
-      deltaPct,
-      deltaKg,
-      sessionsCount: inWindowIndices.length,
+    const patternKey = classifyMovementPattern({
+      name: exMeta.name || timeline[0].exerciseName,
+      primaryMuscles: exMeta.primaryMuscles,
+      mechanic: exMeta.mechanic ?? null,
+      force: exMeta.force ?? null,
+    });
+    const isCompound =
+      (exMeta.mechanic ?? '').toLowerCase() === 'compound' ||
+      (!patternKey.startsWith('isolation_') &&
+        patternKey !== 'chest_isolation' &&
+        patternKey !== 'leg_extension' &&
+        patternKey !== 'leg_curl' &&
+        patternKey !== 'calf' &&
+        patternKey !== 'core');
+
+    const curr = byGroup.get(primaryGroup) ?? {
+      candidates: [],
+      usedFallback: false,
+      sessions: 0,
     };
-
-    const curr = byGroup.get(primaryGroup) ?? { items: [], usedFallback: false, sessions: 0 };
-    curr.items.push(entry);
+    curr.candidates.push({
+      item: {
+        exerciseId: bucket.exerciseId,
+        exerciseName: exMeta.name || timeline[0].exerciseName,
+        gymName: bucket.gymName || undefined,
+        baselineE1RM: baselinePoint.value,
+        currentE1RM: currentPoint.value,
+        deltaPct,
+        deltaKg,
+        sessionsCount: inWindowIndices.length,
+        lastSessionDate,
+      },
+      patternKey,
+      isCompound,
+      sessionFactor,
+      recencyFactor,
+    });
     curr.usedFallback = curr.usedFallback || usedFallback;
     curr.sessions += inWindowIndices.length;
     byGroup.set(primaryGroup, curr);
@@ -572,25 +636,148 @@ export function computeMuscleProgression(
   const results: MuscleProgressionRow[] = [];
 
   for (const [group, data] of byGroup.entries()) {
-    if (data.items.length === 0) continue;
-    // Media aritmetica delle variazioni % per singolo esercizio (mai media dei kg grezzi)
-    const meanPct =
-      data.items.reduce((acc, it) => acc + it.deltaPct, 0) / data.items.length;
+    if (data.candidates.length === 0) continue;
+
+    // Conta quante varianti condividono lo stesso movementPattern nello stesso gruppo
+    const patternCounts = new Map<string, number>();
+    for (const c of data.candidates) {
+      patternCounts.set(c.patternKey, (patternCounts.get(c.patternKey) ?? 0) + 1);
+    }
+
+    const weightedEntries = data.candidates.map((c) => {
+      const variantsCount = patternCounts.get(c.patternKey) ?? 1;
+      const variantFactor = 1 / variantsCount;
+      const mechanicFactor = c.isCompound ? 1.35 : 1.0;
+      const rawWeight = c.sessionFactor * c.recencyFactor * variantFactor * mechanicFactor;
+      return { candidate: c, rawWeight };
+    });
+
+    const totalWeight = weightedEntries.reduce((acc, w) => acc + w.rawWeight, 0);
+    if (totalWeight <= 0) continue;
+
+    const weightedPct =
+      weightedEntries.reduce((acc, w) => acc + w.candidate.item.deltaPct * w.rawWeight, 0) /
+      totalWeight;
+
+    const breakdown: ExerciseProgressionItem[] = weightedEntries
+      .map((w) => ({
+        ...w.candidate.item,
+        weightPct: Math.round((w.rawWeight / totalWeight) * 100),
+      }))
+      .sort((a, b) => b.weightPct - a.weightPct || b.deltaPct - a.deltaPct);
+
     const meta = getMuscleGroupMeta(group);
     results.push({
       group,
       label: meta.label,
       color: meta.color,
-      deltaPct: round1(meanPct),
-      exercisesCount: data.items.length,
+      deltaPct: round1(weightedPct),
+      exercisesCount: breakdown.length,
       sessionsCount: data.sessions,
       usedFallbackWindow: data.usedFallback,
-      exerciseBreakdown: [...data.items].sort((a, b) => b.deltaPct - a.deltaPct),
+      exerciseBreakdown: breakdown,
     });
   }
 
   results.sort((a, b) => b.deltaPct - a.deltaPct);
   return results;
+}
+
+/**
+ * Variazione percentuale Δ% del 1RM stimato (con media mobile 3 sedute) per una singola Scheda Esercizio.
+ * Rispetta `excludeFrom1RM` e separa per `gymName`.
+ */
+export function computeExerciseDeltaSummary(
+  sessionsChronological: ExerciseSessionLog[],
+  preferredGym?: string | null
+): ExerciseDeltaSummary | null {
+  const validAll = sessionsChronological.filter((s) => !s.excludeFrom1RM && s.bestE1RM > 0);
+  if (validAll.length === 0) return null;
+
+  const targetGym =
+    preferredGym !== undefined && preferredGym !== null
+      ? preferredGym.trim().toLowerCase()
+      : (validAll[validAll.length - 1].gymName ?? '').trim().toLowerCase();
+
+  const filtered =
+    preferredGym === null
+      ? validAll
+      : validAll.filter((s) => (s.gymName ?? '').trim().toLowerCase() === targetGym);
+
+  if (filtered.length < 2) return null;
+
+  const rawValues = filtered.map((s) => s.bestE1RM);
+  const smoothed = rawValues.map((_, idx) => computeMovingAverage(rawValues, idx, 3));
+  const baselineE1RM = smoothed[0];
+  const currentE1RM = smoothed[smoothed.length - 1];
+  if (baselineE1RM <= 0) return null;
+
+  const deltaPct = round1(((currentE1RM - baselineE1RM) / baselineE1RM) * 100);
+  return {
+    gymName: filtered[filtered.length - 1].gymName ?? '',
+    baselineE1RM,
+    currentE1RM,
+    deltaPct,
+    sessionsCount: filtered.length,
+  };
+}
+
+/**
+ * Rileva un log anomalo (<= -30% o >= +30% rispetto alla media delle ultime 3 sedute valide
+ * dello stesso esercizio e della stessa palestra).
+ */
+export function detectPerformanceAnomaly(
+  input: {
+    exerciseId: string;
+    exerciseName: string;
+    currentE1RM: number;
+    gymName?: string | null;
+  },
+  historicalSets: HistoricalSetEntry[],
+  ignoreSessionId?: string
+): AnomalyCheckResult | null {
+  if (!Number.isFinite(input.currentE1RM) || input.currentE1RM <= 0) return null;
+  const gymKey = (input.gymName ?? '').trim().toLowerCase();
+
+  const bySession = new Map<string, { dateKey: string; bestE1RM: number }>();
+  for (const s of historicalSets) {
+    if (s.exerciseId !== input.exerciseId) continue;
+    if (s.excludeFrom1RM) continue;
+    if (ignoreSessionId && s.sessionId === ignoreSessionId) continue;
+    if ((s.gymName ?? '').trim().toLowerCase() !== gymKey) continue;
+    const e1 = estimateE1RM(s.weightKg, s.reps);
+    if (e1 <= 0) continue;
+    const dk = toDateKey(s.sessionDate);
+    const prev = bySession.get(s.sessionId);
+    if (!prev || e1 > prev.bestE1RM) {
+      bySession.set(s.sessionId, { dateKey: dk, bestE1RM: e1 });
+    }
+  }
+
+  const timeline = Array.from(bySession.values()).sort((a, b) =>
+    a.dateKey.localeCompare(b.dateKey)
+  );
+  if (timeline.length < 2) return null;
+
+  const recent = timeline.slice(-3);
+  const avgRecentE1RM = round1(
+    recent.reduce((acc, r) => acc + r.bestE1RM, 0) / recent.length
+  );
+  if (avgRecentE1RM <= 0) return null;
+
+  const deltaPct = round1(((input.currentE1RM - avgRecentE1RM) / avgRecentE1RM) * 100);
+  if (deltaPct > -30 && deltaPct < 30) return null;
+
+  return {
+    exerciseId: input.exerciseId,
+    exerciseName: input.exerciseName,
+    gymName: (input.gymName ?? '').trim(),
+    currentE1RM: round1(input.currentE1RM),
+    avgRecentE1RM,
+    deltaPct,
+    direction: deltaPct <= -30 ? 'drop' : 'spike',
+    priorSessionsCount: recent.length,
+  };
 }
 
 export interface RadarAxisDatum {
@@ -632,7 +819,8 @@ function accumulateAxisWeights(
   const acc: Record<RadarAxisId, number> = {
     back: 0,
     chest: 0,
-    abs: 0,
+    core: 0,
+    calves: 0,
     shoulders: 0,
     arms: 0,
     legs: 0,
@@ -712,7 +900,7 @@ export function computeRadarMuscleDistribution(
           currentStartMs - rangeDays * 24 * 60 * 60 * 1000,
           currentStartMs - 1
         )
-      : { back: 0, chest: 0, abs: 0, shoulders: 0, arms: 0, legs: 0 };
+      : { back: 0, chest: 0, core: 0, calves: 0, shoulders: 0, arms: 0, legs: 0 };
 
   const maxVal = Math.max(
     1,

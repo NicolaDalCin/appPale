@@ -1,6 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import {
-  Alert,
   Modal,
   Pressable,
   ScrollView,
@@ -19,19 +18,23 @@ import {
   ChevronRight,
   Copy,
   Plus,
+  Scale,
   Search,
   Trash2,
   X,
 } from 'lucide-react-native';
 import { getServices } from '../services';
 import type {
+  BodyMetric,
   DailyNutritionSummary,
   MealType,
   NutritionEntry,
   NutritionGoals,
   SavedFood,
   SavedMeal,
+  UserProfile,
 } from '../types/models';
+import { estimateBodyComposition } from '../utils/bodyComposition';
 import {
   formatItalianDate,
   shiftLocalDate,
@@ -44,6 +47,9 @@ import { TactileButton } from '../components/ui/TactileButton';
 import { ChipFilter } from '../components/ui/ChipFilter';
 import { MonoLabel } from '../components/ui/MonoLabel';
 import { MacroRings } from '../components/charts/MacroRings';
+import { BodyMeasurementsModal } from '../components/progress/BodyMeasurementsModal';
+import { useToast } from '../components/ui/Toast';
+import { useConfirm } from '../components/ui/ConfirmDialog';
 import type { RootStackParamList } from '../navigation/types';
 
 type RootNav = NativeStackNavigationProp<RootStackParamList>;
@@ -58,7 +64,13 @@ const MEAL_SECTIONS: Array<{ type: MealType; label: string }> = [
 
 export function NutritionScreen() {
   const nav = useNavigation<RootNav>();
+  const { showToast } = useToast();
+  const { confirm } = useConfirm();
   const [logDate, setLogDate] = useState(toLocalDateString());
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [dayMetric, setDayMetric] = useState<BodyMetric | null>(null);
+  const [latestMetric, setLatestMetric] = useState<BodyMetric | null>(null);
+  const [measureModalOpen, setMeasureModalOpen] = useState(false);
   const [summary, setSummary] = useState<DailyNutritionSummary>({
     logDate,
     calories: 0,
@@ -97,17 +109,36 @@ export function NutritionScreen() {
 
   const load = useCallback(async () => {
     const svc = getServices();
-    const [sum, g, foods, meals] = await Promise.all([
+    const [sum, g, foods, meals, prof, bmDate, bmList] = await Promise.all([
       svc.nutrition.getDailySummary(logDate),
       svc.nutrition.getGoals(),
       svc.nutrition.listSavedFoods('', 80),
       svc.nutrition.listSavedMeals(),
+      svc.profile.getProfile(),
+      svc.progress.getBodyMetricByDate(logDate),
+      svc.progress.listBodyMetrics(1),
     ]);
     setSummary(sum);
     setGoals(g);
     setSavedFoods(foods);
     setSavedMeals(meals);
+    setProfile(prof);
+    setDayMetric(bmDate);
+    setLatestMetric(bmList[0] ?? null);
   }, [logDate]);
+
+  const activeMetric = dayMetric ?? latestMetric;
+  const activeBodyComp = useMemo(() => {
+    if (!profile || !activeMetric) return null;
+    return estimateBodyComposition({
+      sex: profile.sex,
+      heightCm: profile.heightCm,
+      weightKg: activeMetric.weightKg,
+      neckCm: activeMetric.neckCm,
+      waistCm: activeMetric.waistCm,
+      hipsCm: activeMetric.hipsCm,
+    });
+  }, [profile, activeMetric]);
 
   useFocusEffect(
     useCallback(() => {
@@ -162,7 +193,7 @@ export function NutritionScreen() {
 
   const handleAddManual = async () => {
     if (!name.trim()) {
-      Alert.alert('Nome richiesto', 'Inserisci il nome dell’alimento o del pasto.');
+      showToast({ title: 'Nome richiesto', subtitle: 'Inserisci il nome dell’alimento.', type: 'warning' });
       return;
     }
     await getServices().nutrition.addEntry({
@@ -177,50 +208,51 @@ export function NutritionScreen() {
       source: 'manual',
     });
     setAddOpen(false);
+    showToast({ title: 'Alimento aggiunto' });
     load();
   };
 
   const handleApplySavedMeal = async (meal: SavedMeal) => {
     await getServices().nutrition.applySavedMeal(meal.id, logDate, mealType);
     setAddOpen(false);
+    showToast({ title: `"${meal.name}" aggiunto` });
     load();
   };
 
-  const handleDeleteSavedFood = (food: SavedFood) => {
-    Alert.alert('Rimuovi alimento salvato', `Eliminare "${food.name}" dai salvati?`, [
-      { text: 'Annulla', style: 'cancel' },
-      {
-        text: 'Elimina',
-        style: 'destructive',
-        onPress: async () => {
-          await getServices().nutrition.deleteSavedFood(food.id);
-          load();
-        },
-      },
-    ]);
+  const handleDeleteSavedFood = async (food: SavedFood) => {
+    const ok = await confirm({
+      title: 'Rimuovi alimento salvato',
+      message: `Eliminare "${food.name}" dai salvati?`,
+      confirmLabel: 'Elimina',
+      destructive: true,
+    });
+    if (!ok) return;
+    await getServices().nutrition.deleteSavedFood(food.id);
+    showToast({ title: 'Alimento rimosso' });
+    load();
   };
 
-  const handleDeleteSavedMeal = (meal: SavedMeal) => {
-    Alert.alert('Elimina pasto salvato', `Eliminare "${meal.name}"?`, [
-      { text: 'Annulla', style: 'cancel' },
-      {
-        text: 'Elimina',
-        style: 'destructive',
-        onPress: async () => {
-          await getServices().nutrition.deleteSavedMeal(meal.id);
-          load();
-        },
-      },
-    ]);
+  const handleDeleteSavedMeal = async (meal: SavedMeal) => {
+    const ok = await confirm({
+      title: 'Elimina pasto salvato',
+      message: `Eliminare "${meal.name}"?`,
+      confirmLabel: 'Elimina',
+      destructive: true,
+    });
+    if (!ok) return;
+    await getServices().nutrition.deleteSavedMeal(meal.id);
+    showToast({ title: 'Pasto eliminato' });
+    load();
   };
 
   const handleCopyFromYesterday = async (type: MealType, label: string) => {
     const yesterday = shiftLocalDate(logDate, -1);
     const copied = await getServices().nutrition.copyMealFromDate(yesterday, logDate, type);
     if (copied === 0) {
-      Alert.alert('Nessun alimento', `Nessuna voce registrata ieri per ${label}.`);
+      showToast({ title: 'Nessun alimento ieri', subtitle: label, type: 'info' });
       return;
     }
+    showToast({ title: `${copied} voci copiate da ieri`, subtitle: label });
     load();
   };
 
@@ -247,21 +279,19 @@ export function NutritionScreen() {
     });
     setSaveMealOpen(false);
     await load();
-    Alert.alert('Pasto salvato', `"${saveMealName.trim()}" è disponibile in "I miei pasti".`);
+    showToast({ title: 'Pasto salvato', subtitle: saveMealName.trim() });
   };
 
-  const handleDelete = (id: string, entryName: string) => {
-    Alert.alert('Rimuovi voce', `Eliminare "${entryName}" dal diario?`, [
-      { text: 'Annulla', style: 'cancel' },
-      {
-        text: 'Elimina',
-        style: 'destructive',
-        onPress: async () => {
-          await getServices().nutrition.deleteEntry(id);
-          load();
-        },
-      },
-    ]);
+  const handleDelete = async (id: string, entryName: string) => {
+    const ok = await confirm({
+      title: 'Rimuovi voce',
+      message: `Eliminare "${entryName}" dal diario?`,
+      confirmLabel: 'Elimina',
+      destructive: true,
+    });
+    if (!ok) return;
+    await getServices().nutrition.deleteEntry(id);
+    load();
   };
 
   const isToday = logDate === toLocalDateString();
@@ -321,6 +351,51 @@ export function NutritionScreen() {
               <Text style={styles.editGoals}>Modifica obiettivi</Text>
             </Pressable>
           </View>
+        </SurfaceCard>
+
+        {/* Peso e Misure (sincronizzate per data con Foto) */}
+        <SurfaceCard style={styles.measureCard}>
+          <View style={styles.mealHeader}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Scale size={17} color={colors.secondary} />
+              <Text style={styles.mealTitle}>Peso e Misure</Text>
+            </View>
+            <Pressable
+              onPress={() => setMeasureModalOpen(true)}
+              style={styles.measureBtn}
+            >
+              <Text style={styles.measureBtnTxt}>
+                {dayMetric ? 'Modifica' : '+ Misure'}
+              </Text>
+            </Pressable>
+          </View>
+          {activeMetric ? (
+            <View style={styles.measureChips}>
+              {activeMetric.weightKg != null ? (
+                <Text style={styles.mChip}>{activeMetric.weightKg} kg</Text>
+              ) : null}
+              {activeMetric.waistCm != null ? (
+                <Text style={styles.mChip}>Vita {activeMetric.waistCm} cm</Text>
+              ) : null}
+              {activeMetric.neckCm != null ? (
+                <Text style={styles.mChip}>Collo {activeMetric.neckCm} cm</Text>
+              ) : null}
+              {activeBodyComp ? (
+                <>
+                  <Text style={[styles.mChip, { color: colors.secondary }]}>
+                    BF {activeBodyComp.bfPct}%
+                  </Text>
+                  {activeBodyComp.leanMassKg != null ? (
+                    <Text style={[styles.mChip, { color: colors.accent }]}>
+                      FFM {activeBodyComp.leanMassKg} kg
+                    </Text>
+                  ) : null}
+                </>
+              ) : null}
+            </View>
+          ) : (
+            <Text style={styles.emptyMeal}>Nessuna misura registrata.</Text>
+          )}
         </SurfaceCard>
 
         {/* Sezioni Pasti */}
@@ -662,6 +737,19 @@ export function NutritionScreen() {
           </View>
         </View>
       </Modal>
+
+      <BodyMeasurementsModal
+        visible={measureModalOpen}
+        date={logDate}
+        existing={dayMetric}
+        sex={profile?.sex ?? 'male'}
+        heightCm={profile?.heightCm ?? null}
+        onSave={async (payload) => {
+          await getServices().progress.saveBodyMetric(payload);
+          await load();
+        }}
+        onClose={() => setMeasureModalOpen(false)}
+      />
     </SafeAreaView>
   );
 }
@@ -998,5 +1086,35 @@ const styles = StyleSheet.create({
   dialogTitle: {
     ...typography.title,
     fontSize: 19,
+  },
+  measureCard: {
+    gap: spacing.sm,
+  },
+  measureBtn: {
+    backgroundColor: colors.secondaryMuted,
+    borderRadius: radii.pill,
+    paddingHorizontal: 12,
+    minHeight: 32,
+    justifyContent: 'center',
+  },
+  measureBtnTxt: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.secondary,
+  },
+  measureChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  mChip: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
+    backgroundColor: colors.bg,
+    borderRadius: radii.sm,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    fontVariant: ['tabular-nums'],
   },
 });

@@ -428,4 +428,34 @@ export class SqliteNutritionRepository implements NutritionRepository {
     }
     return rows.length;
   }
+
+  async listRecentDailyTotals(
+    days = 14
+  ): Promise<Array<{ logDate: string; calories: number; proteinG: number; carbsG: number; fatG: number }>> {
+    const rows = await this.db.getAllAsync<{
+      log_date: string;
+      cal: number;
+      prot: number;
+      carb: number;
+      fat: number;
+    }>(
+      `SELECT log_date,
+              COALESCE(SUM(calories), 0) as cal,
+              COALESCE(SUM(protein_g), 0) as prot,
+              COALESCE(SUM(carbs_g), 0) as carb,
+              COALESCE(SUM(fat_g), 0) as fat
+       FROM nutrition_logs
+       GROUP BY log_date
+       ORDER BY log_date DESC
+       LIMIT ?`,
+      [days]
+    );
+    return rows.map((r) => ({
+      logDate: r.log_date,
+      calories: Math.round(r.cal),
+      proteinG: round1(r.prot),
+      carbsG: round1(r.carb),
+      fatG: round1(r.fat),
+    }));
+  }
 }

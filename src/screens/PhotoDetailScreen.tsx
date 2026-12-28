@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Alert,
   Image,
   Platform,
   ScrollView,
@@ -16,7 +15,8 @@ import type { RouteProp } from '@react-navigation/native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { Save, Trash2 } from 'lucide-react-native';
 import { getServices } from '../services';
-import type { PhotoPose, ProgressPhoto } from '../types/models';
+import type { BodyMetric, PhotoPose, ProgressPhoto, UserProfile } from '../types/models';
+import { estimateBodyComposition } from '../utils/bodyComposition';
 import {
   isValidDateString,
   parseLocalDateString,
@@ -27,6 +27,9 @@ import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { TactileButton } from '../components/ui/TactileButton';
 import { ChipFilter } from '../components/ui/ChipFilter';
 import { MonoLabel } from '../components/ui/MonoLabel';
+import { BodyMeasurementsModal } from '../components/progress/BodyMeasurementsModal';
+import { useToast } from '../components/ui/Toast';
+import { useConfirm } from '../components/ui/ConfirmDialog';
 import type { RootStackParamList } from '../navigation/types';
 
 type RouteT = RouteProp<RootStackParamList, 'PhotoDetail'>;
@@ -34,7 +37,12 @@ type RouteT = RouteProp<RootStackParamList, 'PhotoDetail'>;
 export function PhotoDetailScreen() {
   const route = useRoute<RouteT>();
   const nav = useNavigation();
+  const { showToast } = useToast();
+  const { confirm } = useConfirm();
   const [photo, setPhoto] = useState<ProgressPhoto | null>(route.params.photo ?? null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [dayMetric, setDayMetric] = useState<BodyMetric | null>(null);
+  const [measureOpen, setMeasureOpen] = useState(false);
   const [capturedAt, setCapturedAt] = useState(route.params.photo?.capturedAt ?? toLocalDateString());
   const [weight, setWeight] = useState(route.params.photo?.weightKg?.toString() ?? '');
   const [pose, setPose] = useState<PhotoPose>(route.params.photo?.pose ?? 'front');
@@ -43,10 +51,13 @@ export function PhotoDetailScreen() {
   const [showPicker, setShowPicker] = useState(false);
 
   useEffect(() => {
-    if (photo) return;
-    getServices()
-      .progress.getPhotoById(route.params.photoId)
-      .then((loaded) => {
+    const svc = getServices();
+    Promise.all([
+      photo ? Promise.resolve(photo) : svc.progress.getPhotoById(route.params.photoId),
+      svc.profile.getProfile(),
+    ])
+      .then(async ([loaded, prof]) => {
+        setProfile(prof);
         if (!loaded) return;
         setPhoto(loaded);
         setCapturedAt(loaded.capturedAt);
@@ -54,6 +65,11 @@ export function PhotoDetailScreen() {
         setPose(loaded.pose);
         setNote(loaded.note);
         setIsPrivate(loaded.isPrivate);
+        const bm = await svc.progress.getBodyMetricByDate(loaded.capturedAt);
+        setDayMetric(bm);
+        if (!loaded.weightKg && bm?.weightKg) {
+          setWeight(String(bm.weightKg));
+        }
       })
       .catch(() => {});
   }, [route.params.photoId, photo]);
@@ -70,7 +86,7 @@ export function PhotoDetailScreen() {
 
   const handleSave = async () => {
     if (!isValidDateString(capturedAt)) {
-      Alert.alert('Data non valida', 'Inserisci la data nel formato AAAA-MM-GG.');
+      showToast({ title: 'Data non valida', subtitle: 'Usa il formato AAAA-MM-GG.', type: 'warning' });
       return;
     }
     const w = parseFloat(weight.replace(',', '.'));
@@ -82,25 +98,33 @@ export function PhotoDetailScreen() {
       isPrivate,
       dateSource: capturedAt !== photo.capturedAt ? 'manual' : photo.dateSource,
     });
-    Alert.alert('Salvato', 'Metadati foto aggiornati.');
+    showToast({ title: 'Metadati foto aggiornati' });
     nav.goBack();
   };
 
-  const handleDelete = () => {
-    Alert.alert('Elimina foto', 'Vuoi rimuovere definitivamente questa foto dal dispositivo?', [
-      { text: 'Annulla', style: 'cancel' },
-      {
-        text: 'Elimina',
-        style: 'destructive',
-        onPress: async () => {
-          const svc = getServices();
-          await svc.media.deletePhoto(photo.localUri);
-          await svc.progress.deletePhoto(photo.id);
-          nav.goBack();
-        },
-      },
-    ]);
+  const handleDelete = async () => {
+    const ok = await confirm({
+      title: 'Elimina foto',
+      message: 'Vuoi rimuovere definitivamente questa foto dal dispositivo?',
+      confirmLabel: 'Elimina',
+      destructive: true,
+    });
+    if (!ok) return;
+    const svc = getServices();
+    await svc.media.deletePhoto(photo.localUri);
+    await svc.progress.deletePhoto(photo.id);
+    showToast({ title: 'Foto eliminata', type: 'info' });
+    nav.goBack();
   };
+
+  const bodyComp = estimateBodyComposition({
+    sex: profile?.sex ?? 'male',
+    heightCm: profile?.heightCm ?? null,
+    weightKg: dayMetric?.weightKg ?? photo.weightKg,
+    neckCm: dayMetric?.neckCm,
+    waistCm: dayMetric?.waistCm,
+    hipsCm: dayMetric?.hipsCm,
+  });
 
   return (
     <SafeAreaView style={styles.safe} edges={['bottom']}>
@@ -186,6 +210,41 @@ export function PhotoDetailScreen() {
           </View>
         </SurfaceCard>
 
+        <SurfaceCard style={styles.card}>
+          <View style={styles.dateRow}>
+            <MonoLabel color={colors.accent} style={{ flex: 1 }}>
+              MISURE DEL {capturedAt}
+            </MonoLabel>
+            <TactileButton
+              label={dayMetric ? 'Modifica misure' : '+ Misure'}
+              compact
+              variant="surface"
+              onPress={() => setMeasureOpen(true)}
+            />
+          </View>
+          {dayMetric ? (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              {dayMetric.weightKg != null ? <Text style={styles.mChip}>{dayMetric.weightKg} kg</Text> : null}
+              {dayMetric.waistCm != null ? <Text style={styles.mChip}>Vita {dayMetric.waistCm}cm</Text> : null}
+              {dayMetric.neckCm != null ? <Text style={styles.mChip}>Collo {dayMetric.neckCm}cm</Text> : null}
+              {dayMetric.chestCm != null ? <Text style={styles.mChip}>Petto {dayMetric.chestCm}cm</Text> : null}
+              {dayMetric.armCm != null ? <Text style={styles.mChip}>Braccio {dayMetric.armCm}cm</Text> : null}
+              {dayMetric.thighCm != null ? <Text style={styles.mChip}>Coscia {dayMetric.thighCm}cm</Text> : null}
+              {dayMetric.calfCm != null ? <Text style={styles.mChip}>Polp. {dayMetric.calfCm}cm</Text> : null}
+              {bodyComp ? (
+                <>
+                  <Text style={[styles.mChip, { color: colors.secondary }]}>BF {bodyComp.bfPct}%</Text>
+                  {bodyComp.leanMassKg != null ? (
+                    <Text style={[styles.mChip, { color: colors.accent }]}>FFM {bodyComp.leanMassKg}kg</Text>
+                  ) : null}
+                </>
+              ) : null}
+            </View>
+          ) : (
+            <Text style={styles.toggleSub}>Sincronizzate automaticamente con Nutrizione.</Text>
+          )}
+        </SurfaceCard>
+
         <TactileButton
           label="Salva Modifiche"
           icon={<Save size={17} color={colors.onAccent} />}
@@ -198,6 +257,20 @@ export function PhotoDetailScreen() {
           onPress={handleDelete}
         />
       </ScrollView>
+
+      <BodyMeasurementsModal
+        visible={measureOpen}
+        date={capturedAt}
+        existing={dayMetric}
+        sex={profile?.sex ?? 'male'}
+        heightCm={profile?.heightCm ?? null}
+        onSave={async (payload) => {
+          const saved = await getServices().progress.saveBodyMetric(payload);
+          setDayMetric(saved);
+          if (saved.weightKg != null) setWeight(String(saved.weightKg));
+        }}
+        onClose={() => setMeasureOpen(false)}
+      />
     </SafeAreaView>
   );
 }
@@ -257,5 +330,15 @@ const styles = StyleSheet.create({
   toggleSub: {
     fontSize: 12,
     color: colors.textSecondary,
+  },
+  mChip: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
+    backgroundColor: colors.bg,
+    borderRadius: radii.sm,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    fontVariant: ['tabular-nums'],
   },
 });

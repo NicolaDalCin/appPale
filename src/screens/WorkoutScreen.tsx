@@ -1,6 +1,5 @@
 import React, { useCallback, useState } from 'react';
 import {
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -26,12 +25,16 @@ import { TactileButton } from '../components/ui/TactileButton';
 import { SectionHeader } from '../components/ui/SectionHeader';
 import { EmptyState } from '../components/ui/EmptyState';
 import { SessionSummaryCard } from '../components/workout/SessionSummaryCard';
+import { useConfirm } from '../components/ui/ConfirmDialog';
+import { useToast } from '../components/ui/Toast';
 import type { RootStackParamList } from '../navigation/types';
 
 type RootNav = NativeStackNavigationProp<RootStackParamList>;
 
 export function WorkoutScreen() {
   const nav = useNavigation<RootNav>();
+  const { confirm } = useConfirm();
+  const { showToast } = useToast();
   const [templates, setTemplates] = useState<WorkoutTemplate[]>([]);
   const [recentSessions, setRecentSessions] = useState<WorkoutSession[]>([]);
   const [activeSession, setActiveSession] = useState<WorkoutSession | null>(null);
@@ -69,18 +72,17 @@ export function WorkoutScreen() {
     nav.navigate('ActiveWorkout', { sessionId: created.id });
   };
 
-  const handleDeleteTemplate = (tpl: WorkoutTemplate) => {
-    Alert.alert('Elimina scheda', `Vuoi eliminare "${tpl.name}"?`, [
-      { text: 'Annulla', style: 'cancel' },
-      {
-        text: 'Elimina',
-        style: 'destructive',
-        onPress: async () => {
-          await getServices().workouts.deleteTemplate(tpl.id);
-          load();
-        },
-      },
-    ]);
+  const handleDeleteTemplate = async (tpl: WorkoutTemplate) => {
+    const ok = await confirm({
+      title: 'Elimina scheda',
+      message: `Vuoi eliminare "${tpl.name}"?`,
+      confirmLabel: 'Elimina',
+      destructive: true,
+    });
+    if (!ok) return;
+    await getServices().workouts.deleteTemplate(tpl.id);
+    showToast({ title: 'Scheda eliminata', type: 'info' });
+    load();
   };
 
   return (

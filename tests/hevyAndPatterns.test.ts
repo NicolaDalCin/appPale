@@ -166,7 +166,7 @@ test('computeRadarMuscleDistribution excludes bench press from arms (triceps)', 
   ];
 
   const radar = computeRadarMuscleDistribution(sets, lookup, 30, now);
-  assert.equal(radar.length, 6);
+  assert.equal(radar.length, 7);
   const chest = radar.find((r) => r.axis === 'chest')!;
   const arms = radar.find((r) => r.axis === 'arms')!;
   const back = radar.find((r) => r.axis === 'back')!;

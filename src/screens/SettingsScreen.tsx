@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Alert,
   ScrollView,
   StyleSheet,
   Text,
@@ -18,20 +17,28 @@ import {
   saveAISettings,
 } from '../services/ai/visionService';
 import { importHevyCsvToDatabase } from '../services/import/hevyCsvImporter';
-import type { AIProvider } from '../types/models';
+import { getFitnessGoalLabelIt } from '../services/biomechanics/biomechanicsEngine';
+import type { AIProvider, BiologicalSex, FitnessGoal } from '../types/models';
 import { colors, radii, spacing, typography } from '../theme/tokens';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { TactileButton } from '../components/ui/TactileButton';
 import { ChipFilter } from '../components/ui/ChipFilter';
 import { MonoLabel } from '../components/ui/MonoLabel';
+import { useToast } from '../components/ui/Toast';
+import { useConfirm } from '../components/ui/ConfirmDialog';
 
 export function SettingsScreen() {
+  const { showToast } = useToast();
+  const { confirm } = useConfirm();
   const [provider, setProvider] = useState<AIProvider>('gemini');
   const [geminiKey, setGeminiKey] = useState('');
   const [openaiKey, setOpenaiKey] = useState('');
   const [displayName, setDisplayName] = useState('Atleta');
   const [username, setUsername] = useState('atleta_iron');
   const [defaultGymName, setDefaultGymName] = useState('');
+  const [fitnessGoal, setFitnessGoal] = useState<FitnessGoal>('hypertrophy');
+  const [sex, setSex] = useState<BiologicalSex>('male');
+  const [heightCm, setHeightCm] = useState('');
   const [goalCal, setGoalCal] = useState('2400');
   const [goalP, setGoalP] = useState('165');
   const [goalC, setGoalC] = useState('260');
@@ -54,6 +61,9 @@ export function SettingsScreen() {
       setDisplayName(profile.displayName);
       setUsername(profile.username);
       setDefaultGymName(profile.defaultGymName ?? '');
+      setFitnessGoal(profile.fitnessGoal);
+      setSex(profile.sex);
+      setHeightCm(profile.heightCm != null ? String(profile.heightCm) : '');
       setGoalCal(String(profile.goals.calories));
       setGoalP(String(profile.goals.proteinG));
       setGoalC(String(profile.goals.carbsG));
@@ -66,9 +76,17 @@ export function SettingsScreen() {
     setSaving(true);
     try {
       const svc = getServices();
+      const h = parseFloat(heightCm.replace(',', '.'));
       await Promise.all([
         saveAISettings({ provider, geminiKey, openaiKey }),
-        svc.profile.updateProfile({ displayName, username, defaultGymName }),
+        svc.profile.updateProfile({
+          displayName,
+          username,
+          defaultGymName,
+          fitnessGoal,
+          sex,
+          heightCm: Number.isFinite(h) && h > 100 && h < 250 ? h : null,
+        }),
         svc.nutrition.updateGoals({
           calories: Math.max(800, Number(goalCal) || 2400),
           proteinG: Math.max(30, Number(goalP) || 165),
@@ -76,27 +94,30 @@ export function SettingsScreen() {
           fatG: Math.max(20, Number(goalF) || 75),
         }),
       ]);
-      Alert.alert('Salvato', 'Impostazioni locali e API Key (SecureStore) aggiornate.');
+      showToast({ title: 'Impostazioni salvate' });
     } catch (e) {
-      Alert.alert('Errore', e instanceof Error ? e.message : 'Impossibile salvare le impostazioni.');
+      showToast({
+        title: 'Errore salvataggio',
+        subtitle: e instanceof Error ? e.message : undefined,
+        type: 'error',
+      });
     } finally {
       setSaving(false);
     }
   };
 
-  const handleClearKeys = () => {
-    Alert.alert('Rimuovi API Key', 'Vuoi cancellare le chiavi Gemini e OpenAI salvate nel SecureStore?', [
-      { text: 'Annulla', style: 'cancel' },
-      {
-        text: 'Rimuovi',
-        style: 'destructive',
-        onPress: async () => {
-          await clearAllAIKeys();
-          setGeminiKey('');
-          setOpenaiKey('');
-        },
-      },
-    ]);
+  const handleClearKeys = async () => {
+    const ok = await confirm({
+      title: 'Rimuovi API Key',
+      message: 'Vuoi cancellare le chiavi Gemini e OpenAI salvate nel SecureStore?',
+      confirmLabel: 'Rimuovi',
+      destructive: true,
+    });
+    if (!ok) return;
+    await clearAllAIKeys();
+    setGeminiKey('');
+    setOpenaiKey('');
+    showToast({ title: 'API Key rimosse', type: 'info' });
   };
 
   const handleImportHevy = async () => {
@@ -125,36 +146,31 @@ export function SettingsScreen() {
         summary.workoutsSkippedDuplicates > 0
           ? `\nDuplicati saltati: ${summary.workoutsSkippedDuplicates}`
           : '';
-      Alert.alert(
-        'Importazione completata',
-        `Importati ${summary.workoutsImported} allenamenti, ${summary.setsImported} serie e ${summary.exercisesMatched + summary.exercisesCreated} esercizi (${summary.exercisesCreated} nuovi).${dupLine}`
-      );
+      showToast({
+        title: `Importati ${summary.workoutsImported} allenamenti`,
+        subtitle: `${summary.setsImported} serie · ${summary.exercisesCreated} nuovi esercizi`,
+      });
     } catch (e) {
-      Alert.alert(
-        'Errore importazione Hevy',
-        e instanceof Error ? e.message : 'File CSV non valido.'
-      );
+      showToast({
+        title: 'Errore importazione Hevy',
+        subtitle: e instanceof Error ? e.message : 'File CSV non valido.',
+        type: 'error',
+      });
     } finally {
       setImporting(false);
     }
   };
 
-  const handleResetHevy = () => {
-    Alert.alert(
-      'Elimina log importati da Hevy',
-      'Vuoi eliminare tutte le sessioni importate da Hevy? Gli allenamenti registrati manualmente resteranno intatti.',
-      [
-        { text: 'Annulla', style: 'cancel' },
-        {
-          text: 'Elimina',
-          style: 'destructive',
-          onPress: async () => {
-            const deleted = await getServices().workouts.deleteHevyImportedSessions();
-            Alert.alert('Completato', `Eliminate ${deleted} sessioni importate da Hevy.`);
-          },
-        },
-      ]
-    );
+  const handleResetHevy = async () => {
+    const ok = await confirm({
+      title: 'Elimina log importati da Hevy',
+      message: 'Gli allenamenti registrati manualmente resteranno intatti.',
+      confirmLabel: 'Elimina',
+      destructive: true,
+    });
+    if (!ok) return;
+    const deleted = await getServices().workouts.deleteHevyImportedSessions();
+    showToast({ title: `Eliminate ${deleted} sessioni Hevy`, type: 'info' });
   };
 
   return (
@@ -271,14 +287,62 @@ export function SettingsScreen() {
           </View>
 
           <View style={styles.field}>
-            <MonoLabel>PALESTRA PREDEFINITA</MonoLabel>
-            <TextInput
-              style={styles.input}
-              value={defaultGymName}
-              onChangeText={setDefaultGymName}
-              placeholder="Es. McFIT, FitUp"
-              placeholderTextColor={colors.textMuted}
-            />
+            <MonoLabel>OBIETTIVO PRINCIPALE</MonoLabel>
+            <View style={styles.chipRow}>
+              {(['hypertrophy', 'aesthetics', 'strength', 'recomp', 'longevity'] as FitnessGoal[]).map((g) => (
+                <ChipFilter
+                  key={g}
+                  label={getFitnessGoalLabelIt(g)}
+                  active={fitnessGoal === g}
+                  onPress={() => setFitnessGoal(g)}
+                />
+              ))}
+            </View>
+          </View>
+
+          <View style={styles.field}>
+            <MonoLabel>SESSO</MonoLabel>
+            <View style={styles.chipRow}>
+              {(
+                [
+                  { id: 'male', label: 'Uomo' },
+                  { id: 'female', label: 'Donna' },
+                  { id: 'other', label: 'Altro' },
+                ] as const
+              ).map((s) => (
+                <ChipFilter
+                  key={s.id}
+                  label={s.label}
+                  active={sex === s.id}
+                  onPress={() => setSex(s.id)}
+                  tone="secondary"
+                />
+              ))}
+            </View>
+          </View>
+
+          <View style={styles.twoCol}>
+            <View style={[styles.field, styles.flex1]}>
+              <MonoLabel>ALTEZZA (CM)</MonoLabel>
+              <TextInput
+                style={[styles.input, typography.tabular]}
+                value={heightCm}
+                onChangeText={setHeightCm}
+                keyboardType="numeric"
+                placeholder="178"
+                placeholderTextColor={colors.textMuted}
+              />
+            </View>
+            <View style={[styles.field, styles.flex1]}>
+              <MonoLabel>PALESTRA PREDEFINITA</MonoLabel>
+              <TextInput
+                style={styles.input}
+                value={defaultGymName}
+                onChangeText={setDefaultGymName}
+                placeholder="McFIT, FitUp"
+                placeholderTextColor={colors.textMuted}
+              />
+            </View>
           </View>
 
           <View style={styles.twoCol}>

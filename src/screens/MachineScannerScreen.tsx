@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Alert,
   Image,
   ScrollView,
   StyleSheet,
@@ -21,12 +20,14 @@ import { colors, radii, spacing, typography } from '../theme/tokens';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { TactileButton } from '../components/ui/TactileButton';
 import { MonoLabel } from '../components/ui/MonoLabel';
+import { useToast } from '../components/ui/Toast';
 import type { RootStackParamList } from '../navigation/types';
 
 type NavT = NativeStackNavigationProp<RootStackParamList>;
 
 export function MachineScannerScreen() {
   const nav = useNavigation<NavT>();
+  const { showToast } = useToast();
   const [previewUri, setPreviewUri] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [needsKey, setNeedsKey] = useState(false);
@@ -50,10 +51,11 @@ export function MachineScannerScreen() {
       if (e instanceof Error && e.message === 'API_KEY_MISSING') {
         setNeedsKey(true);
       } else {
-        Alert.alert(
-          'Errore analisi AI',
-          e instanceof Error ? e.message : 'Impossibile analizzare la foto.'
-        );
+        showToast({
+          title: 'Errore analisi AI',
+          subtitle: e instanceof Error ? e.message : 'Impossibile analizzare la foto.',
+          type: 'error',
+        });
       }
     } finally {
       setLoading(false);
@@ -63,7 +65,7 @@ export function MachineScannerScreen() {
   const capturePhoto = async () => {
     const perm = await ImagePicker.requestCameraPermissionsAsync();
     if (!perm.granted) {
-      Alert.alert('Permesso fotocamera', 'Consenti l’accesso alla fotocamera per inquadrare il macchinario.');
+      showToast({ title: 'Permesso fotocamera necessario', type: 'warning' });
       return;
     }
     const res = await ImagePicker.launchCameraAsync({
@@ -79,7 +81,7 @@ export function MachineScannerScreen() {
   const pickPhoto = async () => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
-      Alert.alert('Permesso galleria', 'Consenti l’accesso alla galleria per caricare la foto.');
+      showToast({ title: 'Permesso galleria necessario', type: 'warning' });
       return;
     }
     const res = await ImagePicker.launchImageLibraryAsync({

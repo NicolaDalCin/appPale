@@ -285,9 +285,11 @@ export interface BodyMetric {
   recordedAt: string; // YYYY-MM-DD
   weightKg: number | null;
   waistCm: number | null;
+  neckCm: number | null;
   chestCm: number | null;
   armCm: number | null;
   thighCm: number | null;
+  calfCm: number | null;
   hipsCm: number | null;
   shouldersCm: number | null;
   note: string;
@@ -313,12 +315,18 @@ export interface PrivacySettings {
   shareProgressPhotos: boolean; // default false
 }
 
+export type FitnessGoal = 'hypertrophy' | 'aesthetics' | 'strength' | 'recomp' | 'longevity';
+export type BiologicalSex = 'male' | 'female' | 'other';
+
 export interface UserProfile {
   id: string;
   displayName: string;
   username: string;
   friendCode: string;
   defaultGymName: string;
+  fitnessGoal: FitnessGoal;
+  sex: BiologicalSex;
+  heightCm: number | null;
   goals: NutritionGoals;
   privacy: PrivacySettings;
   createdAt: string;

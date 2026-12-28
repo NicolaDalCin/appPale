@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -23,6 +22,7 @@ import { MonoLabel } from '../components/ui/MonoLabel';
 import { NumericStepper } from '../components/ui/NumericStepper';
 import { ExerciseThumbnail } from '../components/exercises/ExerciseThumbnail';
 import { ExercisePickerModal } from '../components/exercises/ExercisePickerModal';
+import { useToast } from '../components/ui/Toast';
 import type { RootStackParamList } from '../navigation/types';
 
 type RouteT = RouteProp<RootStackParamList, 'TemplateEditor'>;
@@ -31,6 +31,7 @@ type NavT = NativeStackNavigationProp<RootStackParamList>;
 export function TemplateEditorScreen() {
   const route = useRoute<RouteT>();
   const nav = useNavigation<NavT>();
+  const { showToast } = useToast();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [estimatedMinutes, setEstimatedMinutes] = useState(60);
@@ -87,11 +88,11 @@ export function TemplateEditorScreen() {
 
   const handleSave = async () => {
     if (!name.trim()) {
-      Alert.alert('Nome richiesto', 'Inserisci un nome per la scheda.');
+      showToast({ title: 'Nome richiesto', subtitle: 'Inserisci un nome per la scheda.', type: 'warning' });
       return;
     }
     if (exercises.length === 0) {
-      Alert.alert('Aggiungi esercizi', 'Inserisci almeno un esercizio.');
+      showToast({ title: 'Aggiungi esercizi', subtitle: 'Inserisci almeno un esercizio.', type: 'warning' });
       return;
     }
     await getServices().workouts.saveTemplate({

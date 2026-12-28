@@ -1,6 +1,5 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -34,15 +33,19 @@ import {
   type ProgressionWindowMonths,
 } from '../services/analytics/progressionEngine';
 import { importHevyCsvToDatabase } from '../services/import/hevyCsvImporter';
-import type { Exercise, UserProfile, WorkoutSession } from '../types/models';
+import type { BiologicalSex, Exercise, FitnessGoal, UserProfile, WorkoutSession } from '../types/models';
+import { getFitnessGoalLabelIt } from '../services/biomechanics/biomechanicsEngine';
 import { formatDurationHuman } from '../utils/exifDate';
 import { colors, radii, spacing, typography } from '../theme/tokens';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { TactileButton } from '../components/ui/TactileButton';
 import { EmptyState } from '../components/ui/EmptyState';
+import { ChipFilter } from '../components/ui/ChipFilter';
 import { MuscleRadarChart } from '../components/charts/MuscleRadarChart';
 import { ProgressionBreakdownModal } from '../components/analytics/ProgressionBreakdownModal';
 import { SessionSummaryCard } from '../components/workout/SessionSummaryCard';
+import { useToast } from '../components/ui/Toast';
+import { useConfirm } from '../components/ui/ConfirmDialog';
 import type { RootStackParamList } from '../navigation/types';
 
 type RootNav = NativeStackNavigationProp<RootStackParamList>;
@@ -82,6 +85,8 @@ function DeltaLabel({ value, format }: { value: number | null; format: (v: numbe
 
 export function ProfileScreen() {
   const nav = useNavigation<RootNav>();
+  const { showToast } = useToast();
+  const { confirm } = useConfirm();
   const [section, setSection] = useState<'stats' | 'log' | 'settings'>('stats');
 
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -92,6 +97,9 @@ export function ProfileScreen() {
   const [progMonths, setProgMonths] = useState<ProgressionWindowMonths>(3);
   const [selectedProgRow, setSelectedProgRow] = useState<MuscleProgressionRow | null>(null);
   const [gymDraft, setGymDraft] = useState('');
+  const [goalDraft, setGoalDraft] = useState<FitnessGoal>('hypertrophy');
+  const [sexDraft, setSexDraft] = useState<BiologicalSex>('male');
+  const [heightDraft, setHeightDraft] = useState('');
   const [savingGym, setSavingGym] = useState(false);
   const [importing, setImporting] = useState(false);
   const autoPickedRangeRef = useRef(false);
@@ -108,6 +116,9 @@ export function ProfileScreen() {
     for (const e of catalog) map.set(e.id, e);
     setProfile(prof);
     setGymDraft(prof.defaultGymName ?? '');
+    setGoalDraft(prof.fitnessGoal);
+    setSexDraft(prof.sex);
+    setHeightDraft(prof.heightCm != null ? String(prof.heightCm) : '');
     setSessions(recentSessions);
     setAllSets(sets);
     setExerciseMap(map);
@@ -171,17 +182,18 @@ export function ProfileScreen() {
       await load();
       const dupMsg =
         summary.workoutsSkippedDuplicates > 0
-          ? `\nDuplicati saltati: ${summary.workoutsSkippedDuplicates}`
+          ? ` (${summary.workoutsSkippedDuplicates} duplicati saltati)`
           : '';
-      Alert.alert(
-        'Importazione completata',
-        `Importati ${summary.workoutsImported} allenamenti, ${summary.setsImported} serie e ${summary.exercisesMatched + summary.exercisesCreated} esercizi (${summary.exercisesCreated} creati).${dupMsg}`
-      );
+      showToast({
+        title: `Importati ${summary.workoutsImported} allenamenti`,
+        subtitle: `${summary.setsImported} serie · ${summary.exercisesCreated} nuovi esercizi${dupMsg}`,
+      });
     } catch (e) {
-      Alert.alert(
-        'Errore importazione Hevy',
-        e instanceof Error ? e.message : 'File CSV non valido.'
-      );
+      showToast({
+        title: 'Errore importazione Hevy',
+        subtitle: e instanceof Error ? e.message : 'File CSV non valido.',
+        type: 'error',
+      });
     } finally {
       setImporting(false);
     }
@@ -190,37 +202,32 @@ export function ProfileScreen() {
   const handleSaveGym = async () => {
     setSavingGym(true);
     try {
-      const updated = await getServices().profile.updateProfile({ defaultGymName: gymDraft });
+      const h = parseFloat(heightDraft.replace(',', '.'));
+      const updated = await getServices().profile.updateProfile({
+        defaultGymName: gymDraft,
+        fitnessGoal: goalDraft,
+        sex: sexDraft,
+        heightCm: Number.isFinite(h) && h > 100 && h < 250 ? h : null,
+      });
       setProfile(updated);
-      Alert.alert(
-        'Palestra salvata',
-        updated.defaultGymName
-          ? `Palestra predefinita impostata su "${updated.defaultGymName}".`
-          : 'Palestra predefinita rimossa.'
-      );
+      showToast({ title: 'Profilo aggiornato' });
     } finally {
       setSavingGym(false);
     }
   };
 
-  const handleResetHevy = () => {
-    Alert.alert(
-      'Elimina log importati da Hevy',
-      'Vuoi eliminare tutte le sessioni importate da Hevy? Gli allenamenti registrati manualmente resteranno intatti.',
-      [
-        { text: 'Annulla', style: 'cancel' },
-        {
-          text: 'Elimina',
-          style: 'destructive',
-          onPress: async () => {
-            const deleted = await getServices().workouts.deleteHevyImportedSessions();
-            autoPickedRangeRef.current = false;
-            await load();
-            Alert.alert('Completato', `Eliminate ${deleted} sessioni importate da Hevy.`);
-          },
-        },
-      ]
-    );
+  const handleResetHevy = async () => {
+    const ok = await confirm({
+      title: 'Elimina log importati da Hevy',
+      message: 'Gli allenamenti registrati manualmente resteranno intatti.',
+      confirmLabel: 'Elimina',
+      destructive: true,
+    });
+    if (!ok) return;
+    const deleted = await getServices().workouts.deleteHevyImportedSessions();
+    autoPickedRangeRef.current = false;
+    await load();
+    showToast({ title: `Eliminate ${deleted} sessioni Hevy`, type: 'info' });
   };
 
   return (
@@ -430,22 +437,57 @@ export function ProfileScreen() {
       ) : (
         <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
           <SurfaceCard style={styles.card}>
-            <Text style={styles.cardTitle}>Palestra predefinita</Text>
+            <Text style={styles.cardTitle}>Obiettivo e Dati</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs + 2 }}>
+              {(['hypertrophy', 'aesthetics', 'strength', 'recomp', 'longevity'] as FitnessGoal[]).map((g) => (
+                <ChipFilter
+                  key={g}
+                  label={getFitnessGoalLabelIt(g)}
+                  active={goalDraft === g}
+                  onPress={() => setGoalDraft(g)}
+                />
+              ))}
+            </View>
+            <View style={{ flexDirection: 'row', gap: spacing.xs + 2 }}>
+              {(
+                [
+                  { id: 'male', label: 'Uomo' },
+                  { id: 'female', label: 'Donna' },
+                  { id: 'other', label: 'Altro' },
+                ] as const
+              ).map((s) => (
+                <ChipFilter
+                  key={s.id}
+                  label={s.label}
+                  active={sexDraft === s.id}
+                  onPress={() => setSexDraft(s.id)}
+                  tone="secondary"
+                />
+              ))}
+            </View>
             <View style={styles.gymInputRow}>
+              <TextInput
+                style={[styles.gymInput, { width: 112, flex: 0 }]}
+                value={heightDraft}
+                onChangeText={setHeightDraft}
+                keyboardType="numeric"
+                placeholder="Altezza cm"
+                placeholderTextColor={colors.textMuted}
+              />
               <TextInput
                 style={styles.gymInput}
                 value={gymDraft}
                 onChangeText={setGymDraft}
-                placeholder="Es. McFIT, FitUp"
+                placeholder="Palestra (McFIT)"
                 placeholderTextColor={colors.textMuted}
               />
-              <TactileButton
-                label="Salva"
-                compact
-                loading={savingGym}
-                onPress={handleSaveGym}
-              />
             </View>
+            <TactileButton
+              label="Salva profilo"
+              compact
+              loading={savingGym}
+              onPress={handleSaveGym}
+            />
           </SurfaceCard>
 
           <SurfaceCard style={styles.card}>
