@@ -9,6 +9,9 @@ import type {
   NutritionGoals,
   PhotoPose,
   ProgressPhoto,
+  SavedFood,
+  SavedMeal,
+  SavedMealItem,
   UserProfile,
   WorkoutSession,
   WorkoutSet,
@@ -83,6 +86,17 @@ export interface WorkoutRepository {
     }
   ): Promise<void>;
   deleteExerciseFromSession(sessionId: string, exerciseId: string): Promise<void>;
+  startSessionFromPastSession(pastSessionId: string): Promise<WorkoutSession>;
+  updateSessionMetadata(
+    sessionId: string,
+    patch: {
+      name?: string;
+      dateKey?: string;
+      gymName?: string;
+      notes?: string;
+      excludeFrom1RM?: boolean;
+    }
+  ): Promise<WorkoutSession>;
   getStats(): Promise<WorkoutStats>;
 }
 
@@ -93,6 +107,35 @@ export interface NutritionRepository {
   deleteEntry(id: string): Promise<void>;
   getGoals(): Promise<NutritionGoals>;
   updateGoals(goals: NutritionGoals): Promise<NutritionGoals>;
+
+  listSavedFoods(query?: string, limit?: number): Promise<SavedFood[]>;
+  upsertSavedFoodFromEntry(entry: {
+    name: string;
+    portionGrams: number;
+    calories: number;
+    proteinG: number;
+    carbsG: number;
+    fatG: number;
+  }): Promise<SavedFood>;
+  deleteSavedFood(id: string): Promise<void>;
+
+  listSavedMeals(): Promise<SavedMeal[]>;
+  saveMealTemplate(input: {
+    name: string;
+    defaultMealType: NutritionEntry['mealType'];
+    items: SavedMealItem[];
+  }): Promise<SavedMeal>;
+  deleteSavedMeal(id: string): Promise<void>;
+  applySavedMeal(
+    mealId: string,
+    logDate: string,
+    targetMealType: NutritionEntry['mealType']
+  ): Promise<number>;
+  copyMealFromDate(
+    fromDate: string,
+    toDate: string,
+    mealType: NutritionEntry['mealType']
+  ): Promise<number>;
 }
 
 export interface BiomechanicsRepository {

@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -13,10 +13,13 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import {
+  BookmarkPlus,
   Camera,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Plus,
+  Search,
   Trash2,
   X,
 } from 'lucide-react-native';
@@ -24,13 +27,17 @@ import { getServices } from '../services';
 import type {
   DailyNutritionSummary,
   MealType,
+  NutritionEntry,
   NutritionGoals,
+  SavedFood,
+  SavedMeal,
 } from '../types/models';
 import {
   formatItalianDate,
   shiftLocalDate,
   toLocalDateString,
 } from '../utils/exifDate';
+import { normalizeFoodKey, scaleSavedFoodForGrams } from '../utils/nutritionHelpers';
 import { colors, radii, spacing, typography } from '../theme/tokens';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { TactileButton } from '../components/ui/TactileButton';
@@ -40,6 +47,7 @@ import { MacroRings } from '../components/charts/MacroRings';
 import type { RootStackParamList } from '../navigation/types';
 
 type RootNav = NativeStackNavigationProp<RootStackParamList>;
+type AddModalTab = 'saved' | 'meals' | 'manual';
 
 const MEAL_SECTIONS: Array<{ type: MealType; label: string }> = [
   { type: 'breakfast', label: 'Colazione' },
@@ -65,25 +73,40 @@ export function NutritionScreen() {
     carbsG: 260,
     fatG: 75,
   });
+  const [savedFoods, setSavedFoods] = useState<SavedFood[]>([]);
+  const [savedMeals, setSavedMeals] = useState<SavedMeal[]>([]);
 
-  // Manual entry modal
+  // Add modal state
   const [addOpen, setAddOpen] = useState(false);
+  const [modalTab, setModalTab] = useState<AddModalTab>('manual');
+  const [foodQuery, setFoodQuery] = useState('');
   const [mealType, setMealType] = useState<MealType>('lunch');
+  const [selectedSavedFood, setSelectedSavedFood] = useState<SavedFood | null>(null);
   const [name, setName] = useState('');
-  const [grams, setGrams] = useState('200');
+  const [grams, setGrams] = useState('100');
   const [kcal, setKcal] = useState('');
   const [prot, setProt] = useState('');
   const [carbs, setCarbs] = useState('');
   const [fat, setFat] = useState('');
 
+  // Save meal template modal
+  const [saveMealOpen, setSaveMealOpen] = useState(false);
+  const [saveMealType, setSaveMealType] = useState<MealType>('breakfast');
+  const [saveMealItems, setSaveMealItems] = useState<NutritionEntry[]>([]);
+  const [saveMealName, setSaveMealName] = useState('');
+
   const load = useCallback(async () => {
     const svc = getServices();
-    const [sum, g] = await Promise.all([
+    const [sum, g, foods, meals] = await Promise.all([
       svc.nutrition.getDailySummary(logDate),
       svc.nutrition.getGoals(),
+      svc.nutrition.listSavedFoods('', 80),
+      svc.nutrition.listSavedMeals(),
     ]);
     setSummary(sum);
     setGoals(g);
+    setSavedFoods(foods);
+    setSavedMeals(meals);
   }, [logDate]);
 
   useFocusEffect(
@@ -92,15 +115,49 @@ export function NutritionScreen() {
     }, [load])
   );
 
+  const filteredSavedFoods = useMemo(() => {
+    const q = normalizeFoodKey(foodQuery);
+    if (!q) return savedFoods;
+    return savedFoods.filter((f) => f.normalizedName.includes(q));
+  }, [savedFoods, foodQuery]);
+
   const openAddForMeal = (type: MealType) => {
     setMealType(type);
+    setFoodQuery('');
+    setSelectedSavedFood(null);
     setName('');
-    setGrams('200');
+    setGrams('100');
     setKcal('');
     setProt('');
     setCarbs('');
     setFat('');
+    setModalTab(savedFoods.length > 0 ? 'saved' : 'manual');
     setAddOpen(true);
+  };
+
+  const handleSelectSavedFood = (food: SavedFood) => {
+    const defaultGrams = food.lastPortionGrams > 0 ? food.lastPortionGrams : 100;
+    const scaled = scaleSavedFoodForGrams(food, defaultGrams);
+    setSelectedSavedFood(food);
+    setName(food.name);
+    setGrams(String(defaultGrams));
+    setKcal(String(scaled.calories));
+    setProt(String(scaled.proteinG));
+    setCarbs(String(scaled.carbsG));
+    setFat(String(scaled.fatG));
+    setModalTab('manual');
+  };
+
+  const handleGramsChange = (raw: string) => {
+    setGrams(raw);
+    if (!selectedSavedFood) return;
+    const g = parseFloat(raw.replace(',', '.'));
+    if (!Number.isFinite(g) || g <= 0) return;
+    const scaled = scaleSavedFoodForGrams(selectedSavedFood, g);
+    setKcal(String(scaled.calories));
+    setProt(String(scaled.proteinG));
+    setCarbs(String(scaled.carbsG));
+    setFat(String(scaled.fatG));
   };
 
   const handleAddManual = async () => {
@@ -112,7 +169,7 @@ export function NutritionScreen() {
       logDate,
       mealType,
       name: name.trim(),
-      portionGrams: Math.max(1, Number(grams) || 100),
+      portionGrams: Math.max(1, Number(grams.replace(',', '.')) || 100),
       calories: Math.max(0, Number(kcal) || 0),
       proteinG: Math.max(0, Number(prot.replace(',', '.')) || 0),
       carbsG: Math.max(0, Number(carbs.replace(',', '.')) || 0),
@@ -121,6 +178,76 @@ export function NutritionScreen() {
     });
     setAddOpen(false);
     load();
+  };
+
+  const handleApplySavedMeal = async (meal: SavedMeal) => {
+    await getServices().nutrition.applySavedMeal(meal.id, logDate, mealType);
+    setAddOpen(false);
+    load();
+  };
+
+  const handleDeleteSavedFood = (food: SavedFood) => {
+    Alert.alert('Rimuovi alimento salvato', `Eliminare "${food.name}" dai salvati?`, [
+      { text: 'Annulla', style: 'cancel' },
+      {
+        text: 'Elimina',
+        style: 'destructive',
+        onPress: async () => {
+          await getServices().nutrition.deleteSavedFood(food.id);
+          load();
+        },
+      },
+    ]);
+  };
+
+  const handleDeleteSavedMeal = (meal: SavedMeal) => {
+    Alert.alert('Elimina pasto salvato', `Eliminare "${meal.name}"?`, [
+      { text: 'Annulla', style: 'cancel' },
+      {
+        text: 'Elimina',
+        style: 'destructive',
+        onPress: async () => {
+          await getServices().nutrition.deleteSavedMeal(meal.id);
+          load();
+        },
+      },
+    ]);
+  };
+
+  const handleCopyFromYesterday = async (type: MealType, label: string) => {
+    const yesterday = shiftLocalDate(logDate, -1);
+    const copied = await getServices().nutrition.copyMealFromDate(yesterday, logDate, type);
+    if (copied === 0) {
+      Alert.alert('Nessun alimento', `Nessuna voce registrata ieri per ${label}.`);
+      return;
+    }
+    load();
+  };
+
+  const openSaveMealModal = (type: MealType, label: string, items: NutritionEntry[]) => {
+    setSaveMealType(type);
+    setSaveMealItems(items);
+    setSaveMealName(`${label} standard`);
+    setSaveMealOpen(true);
+  };
+
+  const handleConfirmSaveMeal = async () => {
+    if (!saveMealName.trim() || saveMealItems.length === 0) return;
+    await getServices().nutrition.saveMealTemplate({
+      name: saveMealName.trim(),
+      defaultMealType: saveMealType,
+      items: saveMealItems.map((i) => ({
+        name: i.name,
+        portionGrams: i.portionGrams,
+        calories: i.calories,
+        proteinG: i.proteinG,
+        carbsG: i.carbsG,
+        fatG: i.fatG,
+      })),
+    });
+    setSaveMealOpen(false);
+    await load();
+    Alert.alert('Pasto salvato', `"${saveMealName.trim()}" è disponibile in "I miei pasti".`);
   };
 
   const handleDelete = (id: string, entryName: string) => {
@@ -216,6 +343,27 @@ export function NutritionScreen() {
                 </Pressable>
               </View>
 
+              <View style={styles.mealActions}>
+                <Pressable
+                  onPress={() => handleCopyFromYesterday(sec.type, sec.label)}
+                  style={styles.mealActionBtn}
+                >
+                  <Copy size={13} color={colors.secondary} />
+                  <Text style={styles.mealActionTxt}>Copia da ieri</Text>
+                </Pressable>
+                {items.length > 0 ? (
+                  <Pressable
+                    onPress={() => openSaveMealModal(sec.type, sec.label, items)}
+                    style={styles.mealActionBtn}
+                  >
+                    <BookmarkPlus size={13} color={colors.accent} />
+                    <Text style={[styles.mealActionTxt, { color: colors.accent }]}>
+                      Salva come pasto
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+
               {items.length === 0 ? (
                 <Text style={styles.emptyMeal}>Nessun alimento registrato.</Text>
               ) : (
@@ -252,7 +400,7 @@ export function NutritionScreen() {
         })}
       </ScrollView>
 
-      {/* Modal Aggiunta Manuale */}
+      {/* Modal Aggiunta Alimento (Recenti / Salvati | I miei pasti | Manuale) */}
       <Modal visible={addOpen} animationType="slide" onRequestClose={() => setAddOpen(false)}>
         <SafeAreaView style={styles.modalSafe}>
           <View style={styles.modalHeader}>
@@ -261,87 +409,258 @@ export function NutritionScreen() {
               <X size={20} color={colors.textPrimary} />
             </Pressable>
           </View>
-          <ScrollView contentContainerStyle={styles.modalBody} keyboardShouldPersistTaps="handled">
-            <View style={styles.chipRow}>
-              {MEAL_SECTIONS.map((m) => (
-                <ChipFilter
-                  key={m.type}
-                  label={m.label}
-                  active={mealType === m.type}
-                  onPress={() => setMealType(m.type)}
-                />
-              ))}
-            </View>
-            <View style={styles.field}>
-              <MonoLabel>NOME ALIMENTO / PIATTO</MonoLabel>
-              <TextInput
-                style={styles.input}
-                value={name}
-                onChangeText={setName}
-                placeholder="Es. Yogurt greco 0% + avena"
-                placeholderTextColor={colors.textMuted}
+
+          <View style={styles.chipRow}>
+            {MEAL_SECTIONS.map((m) => (
+              <ChipFilter
+                key={m.type}
+                label={m.label}
+                active={mealType === m.type}
+                onPress={() => setMealType(m.type)}
               />
+            ))}
+          </View>
+
+          <View style={styles.segment}>
+            {(
+              [
+                { key: 'saved', label: 'Recenti / Salvati' },
+                { key: 'meals', label: 'I miei pasti' },
+                { key: 'manual', label: 'Manuale' },
+              ] as const
+            ).map((t) => (
+              <Pressable
+                key={t.key}
+                onPress={() => setModalTab(t.key)}
+                style={[styles.segBtn, modalTab === t.key && styles.segBtnActive]}
+              >
+                <Text
+                  style={[styles.segText, modalTab === t.key && styles.segTextActive]}
+                  numberOfLines={1}
+                >
+                  {t.label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+
+          {modalTab === 'saved' ? (
+            <View style={{ flex: 1, gap: spacing.sm }}>
+              <View style={styles.searchWrap}>
+                <Search size={17} color={colors.textMuted} />
+                <TextInput
+                  style={styles.searchInput}
+                  value={foodQuery}
+                  onChangeText={setFoodQuery}
+                  placeholder="Cerca cibo salvato..."
+                  placeholderTextColor={colors.textMuted}
+                />
+                {foodQuery ? (
+                  <Pressable onPress={() => setFoodQuery('')} hitSlop={8}>
+                    <X size={15} color={colors.textMuted} />
+                  </Pressable>
+                ) : null}
+              </View>
+              <ScrollView contentContainerStyle={styles.modalBody} keyboardShouldPersistTaps="handled">
+                {filteredSavedFoods.length === 0 ? (
+                  <Text style={styles.emptyMeal}>
+                    Nessun cibo salvato. Ogni alimento aggiunto o scansionato verrà salvato automaticamente qui.
+                  </Text>
+                ) : (
+                  filteredSavedFoods.map((food) => (
+                    <Pressable
+                      key={food.id}
+                      onPress={() => handleSelectSavedFood(food)}
+                      style={({ pressed }) => [styles.savedRow, pressed && { opacity: 0.78 }]}
+                    >
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <Text style={styles.savedName} numberOfLines={1}>
+                          {food.name}
+                        </Text>
+                        <Text style={styles.savedMeta}>
+                          100g: {Math.round(food.kcalPer100g)} kcal · P {food.proteinPer100g}g · C{' '}
+                          {food.carbsPer100g}g · G {food.fatPer100g}g
+                        </Text>
+                        <Text style={styles.savedPortion}>
+                          Ultima porzione: {food.lastPortionGrams}g
+                        </Text>
+                      </View>
+                      <Pressable
+                        onPress={() => handleDeleteSavedFood(food)}
+                        hitSlop={8}
+                        style={styles.delIcon}
+                      >
+                        <Trash2 size={15} color={colors.textMuted} />
+                      </Pressable>
+                    </Pressable>
+                  ))
+                )}
+              </ScrollView>
             </View>
-            <View style={styles.twoCol}>
-              <View style={[styles.field, styles.flex1]}>
-                <MonoLabel>PORZIONE (G)</MonoLabel>
+          ) : modalTab === 'meals' ? (
+            <ScrollView contentContainerStyle={styles.modalBody}>
+              {savedMeals.length === 0 ? (
+                <Text style={styles.emptyMeal}>
+                  Nessun pasto salvato. Usa &quot;Salva come pasto&quot; dentro Colazione, Pranzo, Cena o Spuntini.
+                </Text>
+              ) : (
+                savedMeals.map((meal) => (
+                  <View key={meal.id} style={styles.savedMealCard}>
+                    <View style={styles.savedMealTop}>
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <Text style={styles.savedName} numberOfLines={1}>
+                          {meal.name}
+                        </Text>
+                        <Text style={styles.savedMeta}>
+                          {meal.items.length} alimenti · {meal.totalCalories} kcal · P{' '}
+                          {meal.totalProteinG}g · C {meal.totalCarbsG}g · G {meal.totalFatG}g
+                        </Text>
+                      </View>
+                      <Pressable
+                        onPress={() => handleDeleteSavedMeal(meal)}
+                        hitSlop={8}
+                        style={styles.delIcon}
+                      >
+                        <Trash2 size={15} color={colors.textMuted} />
+                      </Pressable>
+                    </View>
+                    <TactileButton
+                      label="Aggiungi"
+                      compact
+                      onPress={() => handleApplySavedMeal(meal)}
+                    />
+                  </View>
+                ))
+              )}
+            </ScrollView>
+          ) : (
+            <ScrollView contentContainerStyle={styles.modalBody} keyboardShouldPersistTaps="handled">
+              {selectedSavedFood ? (
+                <View style={styles.scaledHint}>
+                  <Text style={styles.scaledHintTxt}>
+                    Ricalcolo automatico dai valori per 100g
+                  </Text>
+                  <Pressable onPress={() => setSelectedSavedFood(null)} hitSlop={6}>
+                    <X size={14} color={colors.secondary} />
+                  </Pressable>
+                </View>
+              ) : null}
+              <View style={styles.field}>
+                <MonoLabel>NOME ALIMENTO / PIATTO</MonoLabel>
                 <TextInput
-                  style={[styles.input, typography.tabular]}
-                  keyboardType="numeric"
-                  value={grams}
-                  onChangeText={setGrams}
-                />
-              </View>
-              <View style={[styles.field, styles.flex1]}>
-                <MonoLabel>CALORIE (KCAL)</MonoLabel>
-                <TextInput
-                  style={[styles.input, typography.tabular]}
-                  keyboardType="numeric"
-                  value={kcal}
-                  onChangeText={setKcal}
-                  placeholder="0"
+                  style={styles.input}
+                  value={name}
+                  onChangeText={(txt) => {
+                    setName(txt);
+                    if (selectedSavedFood && normalizeFoodKey(txt) !== selectedSavedFood.normalizedName) {
+                      setSelectedSavedFood(null);
+                    }
+                  }}
+                  placeholder="Es. Pasta Lidl"
                   placeholderTextColor={colors.textMuted}
                 />
               </View>
-            </View>
-            <View style={styles.threeCol}>
-              <View style={[styles.field, styles.flex1]}>
-                <MonoLabel>PROT. (G)</MonoLabel>
-                <TextInput
-                  style={[styles.input, typography.tabular]}
-                  keyboardType="decimal-pad"
-                  value={prot}
-                  onChangeText={setProt}
-                  placeholder="0"
-                  placeholderTextColor={colors.textMuted}
-                />
+              <View style={styles.twoCol}>
+                <View style={[styles.field, styles.flex1]}>
+                  <MonoLabel>PORZIONE (G)</MonoLabel>
+                  <TextInput
+                    style={[styles.input, typography.tabular]}
+                    keyboardType="numeric"
+                    value={grams}
+                    onChangeText={handleGramsChange}
+                  />
+                </View>
+                <View style={[styles.field, styles.flex1]}>
+                  <MonoLabel>CALORIE (KCAL)</MonoLabel>
+                  <TextInput
+                    style={[styles.input, typography.tabular]}
+                    keyboardType="numeric"
+                    value={kcal}
+                    onChangeText={(v) => {
+                      setSelectedSavedFood(null);
+                      setKcal(v);
+                    }}
+                    placeholder="0"
+                    placeholderTextColor={colors.textMuted}
+                  />
+                </View>
               </View>
-              <View style={[styles.field, styles.flex1]}>
-                <MonoLabel>CARB. (G)</MonoLabel>
-                <TextInput
-                  style={[styles.input, typography.tabular]}
-                  keyboardType="decimal-pad"
-                  value={carbs}
-                  onChangeText={setCarbs}
-                  placeholder="0"
-                  placeholderTextColor={colors.textMuted}
-                />
+              <View style={styles.threeCol}>
+                <View style={[styles.field, styles.flex1]}>
+                  <MonoLabel>PROT. (G)</MonoLabel>
+                  <TextInput
+                    style={[styles.input, typography.tabular]}
+                    keyboardType="decimal-pad"
+                    value={prot}
+                    onChangeText={(v) => {
+                      setSelectedSavedFood(null);
+                      setProt(v);
+                    }}
+                    placeholder="0"
+                    placeholderTextColor={colors.textMuted}
+                  />
+                </View>
+                <View style={[styles.field, styles.flex1]}>
+                  <MonoLabel>CARB. (G)</MonoLabel>
+                  <TextInput
+                    style={[styles.input, typography.tabular]}
+                    keyboardType="decimal-pad"
+                    value={carbs}
+                    onChangeText={(v) => {
+                      setSelectedSavedFood(null);
+                      setCarbs(v);
+                    }}
+                    placeholder="0"
+                    placeholderTextColor={colors.textMuted}
+                  />
+                </View>
+                <View style={[styles.field, styles.flex1]}>
+                  <MonoLabel>GRASSI (G)</MonoLabel>
+                  <TextInput
+                    style={[styles.input, typography.tabular]}
+                    keyboardType="decimal-pad"
+                    value={fat}
+                    onChangeText={(v) => {
+                      setSelectedSavedFood(null);
+                      setFat(v);
+                    }}
+                    placeholder="0"
+                    placeholderTextColor={colors.textMuted}
+                  />
+                </View>
               </View>
-              <View style={[styles.field, styles.flex1]}>
-                <MonoLabel>GRASSI (G)</MonoLabel>
-                <TextInput
-                  style={[styles.input, typography.tabular]}
-                  keyboardType="decimal-pad"
-                  value={fat}
-                  onChangeText={setFat}
-                  placeholder="0"
-                  placeholderTextColor={colors.textMuted}
-                />
-              </View>
-            </View>
-            <TactileButton label="Salva nel Diario" onPress={handleAddManual} />
-          </ScrollView>
+              <TactileButton label="Salva nel Diario" onPress={handleAddManual} />
+            </ScrollView>
+          )}
         </SafeAreaView>
+      </Modal>
+
+      {/* Modale rinomina e salva come pasto */}
+      <Modal
+        visible={saveMealOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSaveMealOpen(false)}
+      >
+        <View style={styles.dialogBackdrop}>
+          <View style={styles.dialogCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.dialogTitle}>Salva come pasto</Text>
+              <Pressable onPress={() => setSaveMealOpen(false)} hitSlop={8}>
+                <X size={20} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+            <TextInput
+              style={styles.input}
+              value={saveMealName}
+              onChangeText={setSaveMealName}
+              placeholder="Es. Colazione standard"
+              placeholderTextColor={colors.textMuted}
+              autoFocus
+            />
+            <TactileButton label="Salva pasto" onPress={handleConfirmSaveMeal} />
+          </View>
+        </View>
       </Modal>
     </SafeAreaView>
   );
@@ -419,7 +738,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   mealCard: {
-    gap: spacing.md,
+    gap: spacing.sm + 2,
   },
   mealHeader: {
     flexDirection: 'row',
@@ -434,6 +753,25 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     fontVariant: ['tabular-nums'],
   },
+  mealActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs + 2,
+  },
+  mealActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.surface2,
+    borderRadius: radii.pill,
+    paddingHorizontal: 10,
+    minHeight: 30,
+  },
+  mealActionTxt: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: colors.secondary,
+  },
   addSmall: {
     width: 40,
     height: 40,
@@ -447,6 +785,7 @@ const styles = StyleSheet.create({
   emptyMeal: {
     fontSize: 13,
     color: colors.textMuted,
+    lineHeight: 19,
   },
   entryRow: {
     flexDirection: 'row',
@@ -515,9 +854,103 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  segment: {
+    flexDirection: 'row',
+    backgroundColor: colors.surface1,
+    borderRadius: radii.control,
+    padding: 3,
+    gap: 3,
+  },
+  segBtn: {
+    flex: 1,
+    minHeight: 36,
+    borderRadius: radii.sm + 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+  },
+  segBtnActive: {
+    backgroundColor: colors.surface3,
+  },
+  segText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  segTextActive: {
+    color: colors.textPrimary,
+  },
+  searchWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: colors.surface1,
+    borderRadius: radii.control,
+    paddingHorizontal: spacing.md,
+    minHeight: 44,
+  },
+  searchInput: {
+    flex: 1,
+    color: colors.textPrimary,
+    fontSize: 14,
+  },
   modalBody: {
-    gap: spacing.md,
+    gap: spacing.sm + 2,
     paddingBottom: spacing.xxl,
+  },
+  savedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: colors.surface1,
+    borderRadius: radii.inner,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm + 2,
+  },
+  savedName: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: colors.textPrimary,
+  },
+  savedMeta: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    fontVariant: ['tabular-nums'],
+  },
+  savedPortion: {
+    fontSize: 11,
+    color: colors.accent,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  savedMealCard: {
+    backgroundColor: colors.surface1,
+    borderRadius: radii.inner,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.md,
+    gap: spacing.sm + 2,
+  },
+  savedMealTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  scaledHint: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.secondaryMuted,
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 6,
+  },
+  scaledHintTxt: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.secondary,
   },
   chipRow: {
     flexDirection: 'row',
@@ -547,5 +980,23 @@ const styles = StyleSheet.create({
   },
   flex1: {
     flex: 1,
+  },
+  dialogBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.62)',
+    justifyContent: 'center',
+    padding: spacing.lg,
+  },
+  dialogCard: {
+    backgroundColor: colors.surface1,
+    borderRadius: radii.card,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    padding: spacing.lg,
+    gap: spacing.md,
+  },
+  dialogTitle: {
+    ...typography.title,
+    fontSize: 19,
   },
 });

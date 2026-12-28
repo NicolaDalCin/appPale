@@ -15,9 +15,10 @@ import type { RouteProp } from '@react-navigation/native';
 import { ArrowLeftRight, CheckCircle2, ChevronDown } from 'lucide-react-native';
 import { getServices } from '../services';
 import {
+  analyzeForceCurve,
   compareAndConvertLoad,
-  getForceProfileBias,
-  getForceProfileBiasLabel,
+  compareHypertrophyProfiles,
+  getProfileCurveAndStretchBadge,
 } from '../services/biomechanics/biomechanicsEngine';
 import type { BiomechanicsProfile, Exercise } from '../types/models';
 import { getPrimaryMuscleGroup } from '../utils/muscles';
@@ -51,7 +52,7 @@ export function LoadConverterScreen() {
   const [loadText, setLoadText] = useState(
     String(route.params?.sourceWeightKg ?? route.params?.activeSwap?.currentWeightKg ?? 60)
   );
-  const [mode, setMode] = useState<'work' | 'peak'>('work');
+  const [mode, setMode] = useState<'work' | 'peak' | 'equal10'>('work');
 
   const [pickerTarget, setPickerTarget] = useState<'source' | 'target' | null>(null);
 
@@ -129,6 +130,21 @@ export function LoadConverterScreen() {
     if (!sourceProfile || !targetProfile) return null;
     return compareAndConvertLoad(sourceProfile, sourceLoadKg, targetProfile);
   }, [sourceProfile, targetProfile, sourceLoadKg]);
+
+  const sourceAnalysis10 = useMemo(() => {
+    if (!sourceProfile) return null;
+    return analyzeForceCurve(sourceProfile, 10, { includeTare: false });
+  }, [sourceProfile]);
+
+  const hypertrophyAdvice = useMemo(() => {
+    if (!sourceProfile || !targetProfile || !sourceAnalysis10 || !conversion) return null;
+    return compareHypertrophyProfiles(
+      sourceProfile,
+      sourceAnalysis10,
+      targetProfile,
+      conversion.targetNormalized10
+    );
+  }, [sourceProfile, targetProfile, sourceAnalysis10, conversion]);
 
   const handlePickExercise = (ex: Exercise) => {
     const existing = savedProfiles.find((p) => p.exerciseId === ex.id);
@@ -235,19 +251,23 @@ export function LoadConverterScreen() {
           ) : null}
         </SurfaceCard>
 
-        {conversion ? (
+        {conversion && sourceAnalysis10 ? (
           <>
             <SurfaceCard accented style={styles.card}>
+              <Text style={styles.stepTitle} numberOfLines={2}>
+                Carico equivalente su {conversion.targetProfile.name}
+              </Text>
+
               <View style={styles.resultRow}>
                 <View style={styles.resBox}>
-                  <Text style={styles.resLbl}>Lavoro (W)</Text>
+                  <Text style={styles.resLbl}>Per stesso Lavoro (W)</Text>
                   <Text style={[styles.resBig, { color: colors.accent }]}>
                     {conversion.equivalentLoadByWorkKg.toFixed(1)}
                     <Text style={styles.resUnit}> kg</Text>
                   </Text>
                 </View>
                 <View style={styles.resBox}>
-                  <Text style={styles.resLbl}>Picco (F_max)</Text>
+                  <Text style={styles.resLbl}>Per stesso Picco</Text>
                   <Text style={[styles.resBig, { color: colors.secondary }]}>
                     {conversion.equivalentLoadByPeakKg.toFixed(1)}
                     <Text style={styles.resUnit}> kg</Text>
@@ -267,38 +287,108 @@ export function LoadConverterScreen() {
                   onPress={() => setMode('peak')}
                   tone="secondary"
                 />
+                <ChipFilter
+                  label="10 kg"
+                  active={mode === 'equal10'}
+                  onPress={() => setMode('equal10')}
+                />
               </View>
 
               <ForceCurveChart
-                primaryPoints={conversion.sourceAnalysis.points}
-                primaryLabel={`${conversion.sourceProfile.name} (${sourceLoadKg} kg)`}
-                secondaryPoints={
-                  mode === 'work'
-                    ? conversion.targetMatchedWorkAnalysis.points
-                    : conversion.targetMatchedPeakAnalysis.points
+                primaryPoints={
+                  mode === 'equal10' ? sourceAnalysis10.points : conversion.sourceAnalysis.points
                 }
-                secondaryLabel={`${conversion.targetProfile.name} (${(mode === 'work'
-                  ? conversion.equivalentLoadByWorkKg
-                  : conversion.equivalentLoadByPeakKg
-                ).toFixed(1)} kg)`}
+                primaryLabel={
+                  mode === 'equal10'
+                    ? `${conversion.sourceProfile.name} (10 kg)`
+                    : `${conversion.sourceProfile.name} (${sourceLoadKg} kg)`
+                }
+                secondaryPoints={
+                  mode === 'equal10'
+                    ? conversion.targetNormalized10.points
+                    : mode === 'work'
+                      ? conversion.targetMatchedWorkAnalysis.points
+                      : conversion.targetMatchedPeakAnalysis.points
+                }
+                secondaryLabel={
+                  mode === 'equal10'
+                    ? `${conversion.targetProfile.name} (10 kg)`
+                    : mode === 'work'
+                      ? `Scalata a ${conversion.equivalentLoadByWorkKg.toFixed(1)} kg`
+                      : `Scalata a ${conversion.equivalentLoadByPeakKg.toFixed(1)} kg`
+                }
                 unit="N"
               />
 
               <View style={styles.biasRow}>
                 <View style={[styles.biasPill, styles.biasPillAccent]}>
+                  <View style={[styles.pillDot, { backgroundColor: colors.accent }]} />
                   <Text style={[styles.biasPillText, { color: colors.accent }]} numberOfLines={1}>
-                    {getForceProfileBiasLabel(getForceProfileBias(conversion.sourceAnalysis))}
+                    {getProfileCurveAndStretchBadge(conversion.sourceProfile, sourceAnalysis10)}
                   </Text>
                 </View>
                 <View style={[styles.biasPill, styles.biasPillSecondary]}>
+                  <View style={[styles.pillDot, { backgroundColor: colors.secondary }]} />
                   <Text style={[styles.biasPillText, { color: colors.secondary }]} numberOfLines={1}>
-                    {getForceProfileBiasLabel(getForceProfileBias(conversion.targetNormalized10))}
+                    {getProfileCurveAndStretchBadge(
+                      conversion.targetProfile,
+                      conversion.targetNormalized10
+                    )}
                   </Text>
                 </View>
               </View>
             </SurfaceCard>
 
-            {route.params?.activeSwap ? (
+            {hypertrophyAdvice ? (
+              <SurfaceCard style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.stepTitle}>Consiglio Ipertrofia</Text>
+                  <View
+                    style={[
+                      styles.verdictBadge,
+                      hypertrophyAdvice.verdictType === 'alternate'
+                        ? styles.verdictAlternate
+                        : hypertrophyAdvice.verdictType === 'equivalent'
+                          ? styles.verdictNeutral
+                          : styles.verdictWinner,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.verdictTxt,
+                        hypertrophyAdvice.verdictType === 'alternate'
+                          ? { color: colors.secondary }
+                          : hypertrophyAdvice.verdictType === 'equivalent'
+                            ? { color: colors.textSecondary }
+                            : { color: colors.accent },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {hypertrophyAdvice.badgeLabel}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.bulletList}>
+                  <View style={styles.bulletRow}>
+                    <View style={[styles.bulletDot, { backgroundColor: colors.accent }]} />
+                    <Text style={styles.bulletTxt}>
+                      <Text style={styles.bulletName}>{conversion.sourceProfile.name}: </Text>
+                      {hypertrophyAdvice.sourceStrength}
+                    </Text>
+                  </View>
+                  <View style={styles.bulletRow}>
+                    <View style={[styles.bulletDot, { backgroundColor: colors.secondary }]} />
+                    <Text style={styles.bulletTxt}>
+                      <Text style={styles.bulletName}>{conversion.targetProfile.name}: </Text>
+                      {hypertrophyAdvice.targetStrength}
+                    </Text>
+                  </View>
+                </View>
+              </SurfaceCard>
+            ) : null}
+
+            {route.params?.activeSwap && mode !== 'equal10' ? (
               <TactileButton
                 label={`Applica ${(mode === 'work'
                   ? conversion.equivalentLoadByWorkKg
@@ -455,10 +545,18 @@ const styles = StyleSheet.create({
     gap: spacing.xs + 2,
   },
   biasPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     borderRadius: radii.pill,
     borderWidth: 1,
     paddingHorizontal: 10,
     paddingVertical: 4,
+  },
+  pillDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
   },
   biasPillAccent: {
     backgroundColor: colors.accentMuted,
@@ -471,5 +569,48 @@ const styles = StyleSheet.create({
   biasPillText: {
     fontSize: 11,
     fontWeight: '600',
+  },
+  verdictBadge: {
+    borderRadius: radii.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    maxWidth: '58%',
+  },
+  verdictAlternate: {
+    backgroundColor: colors.secondaryMuted,
+  },
+  verdictWinner: {
+    backgroundColor: colors.accentMuted,
+  },
+  verdictNeutral: {
+    backgroundColor: colors.surface2,
+  },
+  verdictTxt: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  bulletList: {
+    gap: spacing.sm,
+  },
+  bulletRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+  },
+  bulletDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    marginTop: 6,
+  },
+  bulletTxt: {
+    flex: 1,
+    fontSize: 13.5,
+    lineHeight: 19,
+    color: colors.textSecondary,
+  },
+  bulletName: {
+    fontWeight: '700',
+    color: colors.textPrimary,
   },
 });

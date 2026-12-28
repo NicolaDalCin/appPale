@@ -74,7 +74,7 @@ export function HomeScreen() {
       svc.workouts.getStats(),
       svc.workouts.listRecentSessions(1),
       svc.workouts.getActiveSession(),
-      svc.exercises.search({ limit: 1200 }),
+      svc.exercises.search({ limit: 2000 }),
     ]);
     const map = new Map<string, Exercise>();
     for (const e of catalog) map.set(e.id, e);

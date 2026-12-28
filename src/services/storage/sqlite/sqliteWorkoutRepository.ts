@@ -741,6 +741,160 @@ export class SqliteWorkoutRepository implements WorkoutRepository {
     });
   }
 
+  async startSessionFromPastSession(pastSessionId: string): Promise<WorkoutSession> {
+    const past = await this.getSessionById(pastSessionId);
+    if (!past) throw new Error('Allenamento precedente non trovato.');
+
+    const sessionId = createId('ws');
+    const startedAt = new Date().toISOString();
+    const profRow = await this.db.getFirstAsync<{ default_gym_name?: string }>(
+      "SELECT default_gym_name FROM user_profile WHERE id = 'local_user'"
+    );
+    const gymName = profRow?.default_gym_name?.trim() ?? '';
+
+    const sourceSets = past.sets.some((s) => s.completed)
+      ? past.sets.filter((s) => s.completed)
+      : past.sets;
+
+    const order: string[] = [];
+    const byEx = new Map<string, WorkoutSet[]>();
+    for (const s of sourceSets) {
+      if (!byEx.has(s.exerciseId)) {
+        order.push(s.exerciseId);
+        byEx.set(s.exerciseId, []);
+      }
+      byEx.get(s.exerciseId)!.push(s);
+    }
+
+    const newSets: WorkoutSet[] = [];
+
+    await this.db.withTransactionAsync(async () => {
+      await this.db.runAsync(
+        `INSERT INTO workout_sessions
+          (id, template_id, name, started_at, finished_at, duration_sec, total_volume_kg, notes, gym_name, exclude_from_1rm)
+         VALUES (?, ?, ?, ?, NULL, 0, 0, '', ?, 0)`,
+        [sessionId, past.templateId, past.name, startedAt, gymName]
+      );
+
+      for (const exId of order) {
+        const list = byEx.get(exId) ?? [];
+        for (let i = 0; i < list.length; i++) {
+          const prev = list[i];
+          const setObj: WorkoutSet = {
+            id: createId('set'),
+            sessionId,
+            exerciseId: prev.exerciseId,
+            exerciseName: prev.exerciseName,
+            setNumber: i + 1,
+            weightKg: prev.weightKg,
+            reps: prev.reps,
+            rpe: null,
+            isFailure: false,
+            completed: false,
+            restSeconds: prev.restSeconds || 90,
+            completedAt: null,
+          };
+          await this.db.runAsync(
+            `INSERT INTO workout_sets
+              (id, session_id, exercise_id, exercise_name, set_number, weight_kg, reps, rpe, is_failure, completed, rest_seconds, completed_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, ?, NULL)`,
+            [
+              setObj.id,
+              sessionId,
+              setObj.exerciseId,
+              setObj.exerciseName,
+              setObj.setNumber,
+              setObj.weightKg,
+              setObj.reps,
+              setObj.restSeconds,
+            ]
+          );
+          newSets.push(setObj);
+        }
+      }
+    });
+
+    return {
+      id: sessionId,
+      templateId: past.templateId,
+      name: past.name,
+      startedAt,
+      finishedAt: null,
+      durationSec: 0,
+      totalVolumeKg: 0,
+      notes: '',
+      gymName,
+      excludeFrom1RM: false,
+      sets: newSets,
+    };
+  }
+
+  async updateSessionMetadata(
+    sessionId: string,
+    patch: {
+      name?: string;
+      dateKey?: string;
+      gymName?: string;
+      notes?: string;
+      excludeFrom1RM?: boolean;
+    }
+  ): Promise<WorkoutSession> {
+    const current = await this.getSessionById(sessionId);
+    if (!current) throw new Error('Sessione non trovata.');
+
+    const nextName = patch.name !== undefined ? patch.name.trim() || current.name : current.name;
+    const nextGymName =
+      patch.gymName !== undefined ? patch.gymName.trim() : current.gymName ?? '';
+    const nextNotes = patch.notes !== undefined ? patch.notes.trim() : current.notes;
+    const nextExclude =
+      patch.excludeFrom1RM !== undefined
+        ? patch.excludeFrom1RM
+        : Boolean(current.excludeFrom1RM);
+
+    let newStartIso = current.startedAt;
+    let newFinishIso = current.finishedAt;
+
+    if (patch.dateKey) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(patch.dateKey.trim());
+      if (m) {
+        const oldStart = new Date(current.startedAt);
+        const newStart = new Date(
+          Number(m[1]),
+          Number(m[2]) - 1,
+          Number(m[3]),
+          Number.isNaN(oldStart.getTime()) ? 12 : oldStart.getHours(),
+          Number.isNaN(oldStart.getTime()) ? 0 : oldStart.getMinutes(),
+          0,
+          0
+        );
+        newStartIso = newStart.toISOString();
+        if (current.finishedAt) {
+          const durationSec = Math.max(60, current.durationSec || 2700);
+          newFinishIso = new Date(newStart.getTime() + durationSec * 1000).toISOString();
+        }
+      }
+    }
+
+    await this.db.withTransactionAsync(async () => {
+      await this.db.runAsync(
+        `UPDATE workout_sessions
+         SET name = ?, started_at = ?, finished_at = ?, gym_name = ?, notes = ?, exclude_from_1rm = ?
+         WHERE id = ?`,
+        [nextName, newStartIso, newFinishIso, nextGymName, nextNotes, nextExclude ? 1 : 0, sessionId]
+      );
+      if (patch.dateKey && newStartIso !== current.startedAt) {
+        await this.db.runAsync(
+          'UPDATE workout_sets SET completed_at = ? WHERE session_id = ? AND completed = 1',
+          [newStartIso, sessionId]
+        );
+      }
+    });
+
+    const updated = await this.getSessionById(sessionId);
+    if (!updated) throw new Error('Impossibile aggiornare la sessione.');
+    return updated;
+  }
+
   async getStats(): Promise<WorkoutStats> {
     const rows = await this.db.getAllAsync<{
       finished_at: string;

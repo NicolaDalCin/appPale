@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { ChevronRight } from 'lucide-react-native';
 import type { Exercise, WorkoutSession } from '../../types/models';
 import { formatDurationHuman, formatRelativeItalianDate } from '../../utils/exifDate';
 import { colors, radii, spacing, typography } from '../../theme/tokens';
@@ -52,13 +53,18 @@ export function SessionSummaryCard({
 
   return (
     <SurfaceCard style={styles.card}>
-      <Pressable onPress={onPressHeader} disabled={!onPressHeader} style={styles.headerBlock}>
+      <Pressable
+        onPress={onPressHeader}
+        disabled={!onPressHeader}
+        style={({ pressed }) => [styles.headerBlock, pressed && onPressHeader && { opacity: 0.78 }]}
+      >
         {kicker ? <Text style={styles.kicker}>{kicker}</Text> : null}
         <View style={styles.titleRow}>
           <Text style={styles.title} numberOfLines={1}>
             {session.name}
           </Text>
           <Text style={styles.date}>{formatRelativeItalianDate(dateStr)}</Text>
+          {onPressHeader ? <ChevronRight size={16} color={colors.textMuted} /> : null}
         </View>
         <View style={styles.metaRow}>
           <View style={styles.metaItem}>
@@ -74,24 +80,35 @@ export function SessionSummaryCard({
               kg
             </Text>
           </View>
+          {session.gymName ? (
+            <View style={styles.gymBadge}>
+              <Text style={styles.gymBadgeTxt}>{session.gymName}</Text>
+            </View>
+          ) : null}
         </View>
       </Pressable>
 
       {groups.length > 0 ? (
-        <View style={styles.exList}>
-          {visibleGroups.map((g) => (
-            <View key={g.exerciseId} style={styles.exRow}>
-              <ExerciseThumbnail
-                exercise={exerciseMap.get(g.exerciseId)}
-                size={38}
-                shape="circle"
-              />
-              <Text style={styles.exText} numberOfLines={1}>
-                <Text style={styles.exCount}>{g.setCount} serie </Text>
-                {g.exerciseName}
-              </Text>
-            </View>
-          ))}
+        <View style={styles.exListWrap}>
+          <Pressable
+            onPress={onPressHeader}
+            disabled={!onPressHeader}
+            style={({ pressed }) => [styles.exList, pressed && onPressHeader && { opacity: 0.78 }]}
+          >
+            {visibleGroups.map((g) => (
+              <View key={g.exerciseId} style={styles.exRow}>
+                <ExerciseThumbnail
+                  exercise={exerciseMap.get(g.exerciseId)}
+                  size={38}
+                  shape="circle"
+                />
+                <Text style={styles.exText} numberOfLines={1}>
+                  <Text style={styles.exCount}>{g.setCount} serie </Text>
+                  {g.exerciseName}
+                </Text>
+              </View>
+            ))}
+          </Pressable>
 
           {hiddenCount > 0 ? (
             <Pressable
@@ -126,9 +143,9 @@ const styles = StyleSheet.create({
   },
   titleRow: {
     flexDirection: 'row',
-    alignItems: 'baseline',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    gap: spacing.sm,
+    gap: spacing.xs + 2,
   },
   title: {
     ...typography.title,
@@ -142,6 +159,7 @@ const styles = StyleSheet.create({
   },
   metaRow: {
     flexDirection: 'row',
+    alignItems: 'flex-end',
     gap: spacing.xl,
     marginTop: 2,
   },
@@ -158,10 +176,25 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
     fontVariant: ['tabular-nums'],
   },
-  exList: {
+  gymBadge: {
+    marginLeft: 'auto',
+    backgroundColor: colors.secondaryMuted,
+    borderRadius: radii.sm,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  gymBadgeTxt: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.secondary,
+  },
+  exListWrap: {
     paddingTop: spacing.sm,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
+    gap: spacing.sm,
+  },
+  exList: {
     gap: spacing.sm,
   },
   exRow: {

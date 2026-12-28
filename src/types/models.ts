@@ -138,6 +138,40 @@ export interface DailyNutritionSummary {
   entries: NutritionEntry[];
 }
 
+export interface SavedFood {
+  id: string;
+  name: string;
+  normalizedName: string;
+  kcalPer100g: number;
+  proteinPer100g: number;
+  carbsPer100g: number;
+  fatPer100g: number;
+  lastPortionGrams: number;
+  useCount: number;
+  lastUsedAt: string;
+}
+
+export interface SavedMealItem {
+  name: string;
+  portionGrams: number;
+  calories: number;
+  proteinG: number;
+  carbsG: number;
+  fatG: number;
+}
+
+export interface SavedMeal {
+  id: string;
+  name: string;
+  defaultMealType: MealType;
+  items: SavedMealItem[];
+  totalCalories: number;
+  totalProteinG: number;
+  totalCarbsG: number;
+  totalFatG: number;
+  createdAt: string;
+}
+
 export interface ScannedFoodResult {
   dishName: string;
   ingredients: string[];

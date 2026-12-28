@@ -147,6 +147,197 @@ export function getForceProfileBiasLabel(bias: ForceProfileBias): string {
   }
 }
 
+/**
+ * Etichetta compatta che distingue la curva di forza dallo stretch anatomico
+ * (es. "Costante / Stretch spalla" per il Bayesian Curl invece di un generico "Lengthened").
+ */
+export function getProfileCurveAndStretchBadge(
+  profile: BiomechanicsProfile,
+  analysis: ForceCurveAnalysis
+): string {
+  const n = `${profile.name} ${profile.exerciseName}`.toLowerCase();
+  if (n.includes('bayesian') || n.includes('dietro la schiena')) {
+    return 'Costante / Stretch spalla';
+  }
+  if ((n.includes('incline') || n.includes('inclinata')) && n.includes('curl')) {
+    return 'Mid-Range / Stretch spalla';
+  }
+  if (n.includes('preacher') || n.includes('scott')) {
+    return 'Picco in allungamento';
+  }
+  if (n.includes('spider') && n.includes('curl')) {
+    return 'Picco in chiusura';
+  }
+  if (n.includes('katana') || n.includes('overhead') || n.includes('sopra la testa')) {
+    return 'Cavo / Stretch capo lungo';
+  }
+  if (n.includes('skull') || n.includes('french')) {
+    return 'Picco in allungamento';
+  }
+  if ((n.includes('lateral') || n.includes('laterali')) && profile.resistanceType === 'cable_pulley') {
+    return 'Tensione iniziale (Cavo)';
+  }
+  if ((n.includes('lateral') || n.includes('laterali')) && profile.resistanceType === 'plate_loaded_lever') {
+    return 'Picco in chiusura (90°)';
+  }
+  if (n.includes('pec deck')) {
+    return 'Camma / Picco in chiusura';
+  }
+  if (n.includes('croci') || n.includes('fly')) {
+    if (profile.resistanceType === 'cable_pulley') return 'Tensione costante (Cavo)';
+    return 'Picco in allungamento';
+  }
+  return getForceProfileBiasLabel(getForceProfileBias(analysis));
+}
+
+export type HypertrophyVerdictType =
+  | 'alternate'
+  | 'slightly_better_source'
+  | 'slightly_better_target'
+  | 'equivalent';
+
+export interface HypertrophyComparisonAdvice {
+  verdictType: HypertrophyVerdictType;
+  badgeLabel: string;
+  sourceStrength: string;
+  targetStrength: string;
+}
+
+function evaluateHypertrophyTraits(
+  profile: BiomechanicsProfile,
+  analysis10: ForceCurveAnalysis
+): {
+  curveBias: ForceProfileBias;
+  hasStretchAdvantage: boolean;
+  stabilityScore: number;
+  lengthenedScore: number;
+  strengthText: string;
+} {
+  const n = `${profile.name} ${profile.exerciseName}`.toLowerCase();
+  const curveBias = getForceProfileBias(analysis10);
+
+  const isBayesian = n.includes('bayesian') || n.includes('dietro la schiena');
+  const isInclineCurl = (n.includes('incline') || n.includes('inclinata')) && n.includes('curl');
+  const isPreacher = n.includes('preacher') || n.includes('scott');
+  const isSpider = n.includes('spider') && n.includes('curl');
+  const isOverheadTriceps =
+    n.includes('katana') || n.includes('overhead') || n.includes('sopra la testa');
+  const isSkull = n.includes('skull') || n.includes('french');
+  const isLateral = n.includes('lateral') || n.includes('laterali');
+  const isCable = profile.resistanceType === 'cable_pulley';
+  const isMachineOrCam =
+    profile.resistanceType === 'variable_cam' ||
+    /\b(machine|macchina|chest-?supported|smith|multipower|pec deck|hack squat|pendulum|leg press)\b/.test(
+      n
+    );
+
+  const hasStretchAdvantage =
+    isBayesian ||
+    isInclineCurl ||
+    isOverheadTriceps ||
+    n.includes('rdl') ||
+    n.includes('romanian') ||
+    n.includes('pendulum') ||
+    n.includes('hack squat') ||
+    n.includes('iliac');
+
+  let stabilityScore = 1;
+  if (isMachineOrCam || isPreacher || isSpider) {
+    stabilityScore = 3;
+  } else if (isCable) {
+    stabilityScore = 2;
+  }
+
+  let lengthenedScore = 1.5;
+  if (curveBias === 'lengthened' || hasStretchAdvantage) {
+    lengthenedScore = 3;
+  } else if (curveBias === 'constant') {
+    lengthenedScore = 2;
+  } else if (curveBias === 'shortened') {
+    lengthenedScore = 1;
+  }
+
+  let strengthText = 'Tensione uniforme lungo tutto il ROM';
+  if (isBayesian) {
+    strengthText = 'Tensione costante e maggiore stretch del capo lungo';
+  } else if (isInclineCurl) {
+    strengthText = 'Stretch del capo lungo grazie alla spalla estesa';
+  } else if (isPreacher) {
+    strengthText = 'Massima stabilità e picco di tensione iniziale';
+  } else if (isSpider) {
+    strengthText = 'Focus sulla contrazione di picco in chiusura';
+  } else if (isOverheadTriceps) {
+    strengthText = 'Massimo allungamento del capo lungo con tensione continua';
+  } else if (isSkull) {
+    strengthText = 'Forte sovraccarico meccanico in allungamento';
+  } else if (isLateral && isCable) {
+    strengthText = 'Alta tensione già nei primi gradi di abduzione';
+  } else if (isLateral && !isMachineOrCam) {
+    strengthText = 'Massimo stimolo di picco a 90° in chiusura';
+  } else if (n.includes('pec deck')) {
+    strengthText = 'Alta stabilità e tensione sostenuta in chiusura';
+  } else if (isMachineOrCam) {
+    strengthText = 'Massima stabilità per spingere vicino al cedimento';
+  } else if (isCable) {
+    strengthText = 'Tensione continua e fluida su tutto il ROM';
+  } else if (profile.resistanceType === 'free_weight_tbar') {
+    strengthText = 'Alto reclutamento stabilizzatori e progressione libera';
+  } else if (curveBias === 'lengthened') {
+    strengthText = 'Picco di tensione nella fase di allungamento';
+  } else if (curveBias === 'shortened') {
+    strengthText = 'Massima tensione nella fase di contrazione';
+  }
+
+  return { curveBias, hasStretchAdvantage, stabilityScore, lengthenedScore, strengthText };
+}
+
+/**
+ * Genera una raccomandazione compatta orientata all'ipertrofia confrontando
+ * profilo della curva di forza, stretch anatomico e stabilità tra A e B.
+ */
+export function compareHypertrophyProfiles(
+  sourceProfile: BiomechanicsProfile,
+  source10: ForceCurveAnalysis,
+  targetProfile: BiomechanicsProfile,
+  target10: ForceCurveAnalysis
+): HypertrophyComparisonAdvice {
+  const a = evaluateHypertrophyTraits(sourceProfile, source10);
+  const b = evaluateHypertrophyTraits(targetProfile, target10);
+
+  const isComplementary =
+    a.curveBias !== b.curveBias || a.hasStretchAdvantage !== b.hasStretchAdvantage;
+
+  if (isComplementary) {
+    return {
+      verdictType: 'alternate',
+      badgeLabel: 'Alterna A & B',
+      sourceStrength: a.strengthText,
+      targetStrength: b.strengthText,
+    };
+  }
+
+  const scoreA = a.stabilityScore * 0.55 + a.lengthenedScore * 0.45;
+  const scoreB = b.stabilityScore * 0.55 + b.lengthenedScore * 0.45;
+
+  if (Math.abs(scoreA - scoreB) >= 0.45) {
+    const winnerIsA = scoreA > scoreB;
+    const winnerName = winnerIsA ? sourceProfile.name : targetProfile.name;
+    return {
+      verdictType: winnerIsA ? 'slightly_better_source' : 'slightly_better_target',
+      badgeLabel: `Leggermente superiore: ${winnerName}`,
+      sourceStrength: a.strengthText,
+      targetStrength: b.strengthText,
+    };
+  }
+
+  return {
+    verdictType: 'equivalent',
+    badgeLabel: 'Equivalenti',
+    sourceStrength: a.strengthText,
+    targetStrength: b.strengthText,
+  };
+}
+
 export function getCurveShapeLabel(shape: CurveProfileShape): string {
   switch (shape) {
     case 'ascending':

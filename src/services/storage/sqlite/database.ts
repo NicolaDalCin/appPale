@@ -1,5 +1,6 @@
 import * as SQLite from 'expo-sqlite';
 import { generateFriendCode } from '../../../utils/id';
+import { computePer100g, normalizeFoodKey } from '../../../utils/nutritionHelpers';
 import { inferMuscleAndEquipmentFromName } from '../../../utils/muscles';
 import { classifyMovementPattern } from '../../../utils/movementPattern';
 import { CUSTOM_SEED_EXERCISES } from '../../../data/customSeedExercises';
@@ -207,6 +208,59 @@ async function runMigrations(db: SQLite.SQLiteDatabase): Promise<void> {
       ]
     );
   }
+
+  // Backfill libreria personale `saved_foods` dai log esistenti (solo se vuota)
+  const savedFoodCount = await db.getFirstAsync<{ cnt: number }>(
+    'SELECT COUNT(*) as cnt FROM saved_foods'
+  );
+  if ((savedFoodCount?.cnt ?? 0) === 0) {
+    const oldLogs = await db.getAllAsync<{
+      name: string;
+      portion_grams: number;
+      calories: number;
+      protein_g: number;
+      carbs_g: number;
+      fat_g: number;
+      created_at: string;
+    }>('SELECT name, portion_grams, calories, protein_g, carbs_g, fat_g, created_at FROM nutrition_logs ORDER BY created_at ASC');
+    for (const row of oldLogs) {
+      const cleanName = row.name?.trim();
+      if (!cleanName) continue;
+      const norm = normalizeFoodKey(cleanName);
+      if (!norm) continue;
+      const per100 = computePer100g(
+        row.portion_grams || 100,
+        row.calories || 0,
+        row.protein_g || 0,
+        row.carbs_g || 0,
+        row.fat_g || 0
+      );
+      await db.runAsync(
+        `INSERT INTO saved_foods
+          (id, name, normalized_name, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, last_portion_grams, use_count, last_used_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+         ON CONFLICT(normalized_name) DO UPDATE SET
+           kcal_per_100g = excluded.kcal_per_100g,
+           protein_per_100g = excluded.protein_per_100g,
+           carbs_per_100g = excluded.carbs_per_100g,
+           fat_per_100g = excluded.fat_per_100g,
+           last_portion_grams = excluded.last_portion_grams,
+           use_count = saved_foods.use_count + 1,
+           last_used_at = excluded.last_used_at`,
+        [
+          `sfood_${norm.replace(/[^a-z0-9]/g, '_').slice(0, 40)}`,
+          cleanName,
+          norm,
+          per100.kcalPer100g,
+          per100.proteinPer100g,
+          per100.carbsPer100g,
+          per100.fatPer100g,
+          Math.max(1, Math.round(row.portion_grams || 100)),
+          row.created_at || new Date().toISOString(),
+        ]
+      );
+    }
+  }
 }
 
 async function createSchema(db: SQLite.SQLiteDatabase): Promise<void> {
@@ -322,6 +376,32 @@ async function createSchema(db: SQLite.SQLiteDatabase): Promise<void> {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_nutrition_date ON nutrition_logs(log_date);
+
+    CREATE TABLE IF NOT EXISTS saved_foods (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      normalized_name TEXT NOT NULL UNIQUE,
+      kcal_per_100g REAL NOT NULL DEFAULT 0,
+      protein_per_100g REAL NOT NULL DEFAULT 0,
+      carbs_per_100g REAL NOT NULL DEFAULT 0,
+      fat_per_100g REAL NOT NULL DEFAULT 0,
+      last_portion_grams INTEGER NOT NULL DEFAULT 100,
+      use_count INTEGER NOT NULL DEFAULT 1,
+      last_used_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_saved_foods_used ON saved_foods(last_used_at);
+
+    CREATE TABLE IF NOT EXISTS saved_meals (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      default_meal_type TEXT NOT NULL DEFAULT 'lunch',
+      items_json TEXT NOT NULL,
+      total_calories INTEGER NOT NULL DEFAULT 0,
+      total_protein_g REAL NOT NULL DEFAULT 0,
+      total_carbs_g REAL NOT NULL DEFAULT 0,
+      total_fat_g REAL NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
 
     CREATE TABLE IF NOT EXISTS biomechanics_profiles (
       id TEXT PRIMARY KEY NOT NULL,

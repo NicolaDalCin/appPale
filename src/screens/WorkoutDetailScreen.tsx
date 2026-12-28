@@ -1,16 +1,45 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useMemo, useState } from 'react';
+import {
+  Alert,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
-import { Flame } from 'lucide-react-native';
+import {
+  BookmarkPlus,
+  ChevronRight,
+  Flame,
+  Pencil,
+  Play,
+  Trash2,
+  X,
+} from 'lucide-react-native';
 import { getServices } from '../services';
-import type { Exercise, WorkoutSession, WorkoutSet } from '../types/models';
-import { formatDurationHuman, formatItalianDate } from '../utils/exifDate';
+import type {
+  Exercise,
+  TemplateExercise,
+  WorkoutSession,
+  WorkoutSet,
+} from '../types/models';
+import { createId } from '../utils/id';
+import {
+  formatDurationHuman,
+  formatItalianDate,
+  toLocalDateString,
+} from '../utils/exifDate';
 import { estimateE1RM } from '../services/analytics/progressionEngine';
 import { colors, radii, spacing, typography } from '../theme/tokens';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
+import { TactileButton } from '../components/ui/TactileButton';
 import { ExerciseThumbnail } from '../components/exercises/ExerciseThumbnail';
 import type { RootStackParamList } from '../navigation/types';
 
@@ -22,27 +51,49 @@ export function WorkoutDetailScreen() {
   const nav = useNavigation<NavT>();
   const [session, setSession] = useState<WorkoutSession | null>(route.params.session ?? null);
   const [exerciseMap, setExerciseMap] = useState<Map<string, Exercise>>(new Map());
+  const [repeating, setRepeating] = useState(false);
 
-  useEffect(() => {
+  // Salva come scheda modal
+  const [saveTplOpen, setSaveTplOpen] = useState(false);
+  const [tplName, setTplName] = useState('');
+  const [savingTpl, setSavingTpl] = useState(false);
+
+  // Modifica metadati sessione modal
+  const [editOpen, setEditOpen] = useState(false);
+  const [editTitle, setEditTitle] = useState('');
+  const [editDate, setEditDate] = useState('');
+  const [editGym, setEditGym] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editExclude1RM, setEditExclude1RM] = useState(false);
+  const [savingMeta, setSavingMeta] = useState(false);
+
+  const load = useCallback(async () => {
     const svc = getServices();
-    Promise.all([
-      session ? Promise.resolve(session) : svc.workouts.getSessionById(route.params.sessionId),
-      svc.exercises.search({ limit: 1200 }),
-    ])
-      .then(([s, list]) => {
-        if (s) setSession(s);
-        const map = new Map<string, Exercise>();
-        for (const e of list) map.set(e.id, e);
-        setExerciseMap(map);
-      })
-      .catch(() => {});
-  }, [route.params.sessionId, session]);
+    const [s, list] = await Promise.all([
+      svc.workouts.getSessionById(route.params.sessionId),
+      svc.exercises.search({ limit: 2000 }),
+    ]);
+    if (s) setSession(s);
+    const map = new Map<string, Exercise>();
+    for (const e of list) map.set(e.id, e);
+    setExerciseMap(map);
+  }, [route.params.sessionId]);
+
+  useFocusEffect(
+    useCallback(() => {
+      load().catch(() => {});
+    }, [load])
+  );
 
   const groups = useMemo(() => {
     if (!session) return [];
     const order: string[] = [];
     const byId = new Map<string, { exerciseId: string; exerciseName: string; sets: WorkoutSet[] }>();
-    for (const s of session.sets) {
+    const sourceSets = session.sets.some((s) => s.completed)
+      ? session.sets.filter((s) => s.completed)
+      : session.sets;
+
+    for (const s of sourceSets) {
       if (!byId.has(s.exerciseId)) {
         order.push(s.exerciseId);
         byId.set(s.exerciseId, {
@@ -56,6 +107,150 @@ export function WorkoutDetailScreen() {
     return order.map((id) => byId.get(id)!);
   }, [session]);
 
+  const handleRepeat = async () => {
+    if (!session) return;
+    setRepeating(true);
+    try {
+      const svc = getServices();
+      const active = await svc.workouts.getActiveSession();
+      if (active) {
+        Alert.alert(
+          'Sessione già attiva',
+          `Hai già "${active.name}" in corso. Vuoi riprenderla o sostituirla?`,
+          [
+            { text: 'Annulla', style: 'cancel' },
+            {
+              text: 'Riprendi attuale',
+              onPress: () => nav.navigate('ActiveWorkout', { sessionId: active.id }),
+            },
+            {
+              text: 'Sostituisci',
+              style: 'destructive',
+              onPress: async () => {
+                await svc.workouts.discardSession(active.id);
+                const next = await svc.workouts.startSessionFromPastSession(session.id);
+                nav.navigate('ActiveWorkout', { sessionId: next.id });
+              },
+            },
+          ]
+        );
+        return;
+      }
+      const next = await svc.workouts.startSessionFromPastSession(session.id);
+      nav.navigate('ActiveWorkout', { sessionId: next.id });
+    } catch (e) {
+      Alert.alert(
+        'Errore',
+        e instanceof Error ? e.message : 'Impossibile avviare la sessione.'
+      );
+    } finally {
+      setRepeating(false);
+    }
+  };
+
+  const openSaveTemplate = () => {
+    if (!session) return;
+    setTplName(session.name);
+    setSaveTplOpen(true);
+  };
+
+  const handleSaveTemplate = async () => {
+    if (!session || groups.length === 0) return;
+    const cleanName = tplName.trim();
+    if (!cleanName) {
+      Alert.alert('Nome richiesto', 'Inserisci un nome per la scheda.');
+      return;
+    }
+    setSavingTpl(true);
+    try {
+      const templateId = createId('tpl');
+      const exercises: TemplateExercise[] = groups.map((g, idx) => {
+        const repsList = g.sets.map((s) => s.reps).filter((r) => r > 0);
+        const minR = repsList.length > 0 ? Math.min(...repsList) : 8;
+        const maxR = repsList.length > 0 ? Math.max(...repsList) : 12;
+        const targetReps = minR === maxR ? String(minR) : `${minR}-${maxR}`;
+        return {
+          id: createId('tple'),
+          templateId,
+          exerciseId: g.exerciseId,
+          exerciseName: g.exerciseName,
+          sortOrder: idx,
+          targetSets: Math.max(1, g.sets.length),
+          targetReps,
+          restSeconds: g.sets[0]?.restSeconds || 90,
+        };
+      });
+
+      await getServices().workouts.saveTemplate({
+        id: templateId,
+        name: cleanName,
+        description: session.notes || `Creata da "${session.name}"`,
+        estimatedMinutes: Math.max(20, Math.round((session.durationSec || 3000) / 60)),
+        exercises,
+      });
+      setSaveTplOpen(false);
+      Alert.alert('Scheda salvata', `"${cleanName}" ora è disponibile nella sezione Allenamento.`);
+    } catch (e) {
+      Alert.alert('Errore', e instanceof Error ? e.message : 'Impossibile salvare la scheda.');
+    } finally {
+      setSavingTpl(false);
+    }
+  };
+
+  const openEditMeta = () => {
+    if (!session) return;
+    setEditTitle(session.name);
+    const baseDate = session.startedAt ? new Date(session.startedAt) : new Date();
+    setEditDate(Number.isNaN(baseDate.getTime()) ? toLocalDateString() : toLocalDateString(baseDate));
+    setEditGym(session.gymName ?? '');
+    setEditNotes(session.notes ?? '');
+    setEditExclude1RM(Boolean(session.excludeFrom1RM));
+    setEditOpen(true);
+  };
+
+  const handleSaveMeta = async () => {
+    if (!session) return;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(editDate.trim())) {
+      Alert.alert('Data non valida', 'Usa il formato AAAA-MM-GG.');
+      return;
+    }
+    setSavingMeta(true);
+    try {
+      const updated = await getServices().workouts.updateSessionMetadata(session.id, {
+        name: editTitle.trim() || session.name,
+        dateKey: editDate.trim(),
+        gymName: editGym.trim(),
+        notes: editNotes.trim(),
+        excludeFrom1RM: editExclude1RM,
+      });
+      setSession(updated);
+      setEditOpen(false);
+    } catch (e) {
+      Alert.alert('Errore', e instanceof Error ? e.message : 'Impossibile salvare i dati.');
+    } finally {
+      setSavingMeta(false);
+    }
+  };
+
+  const handleDelete = () => {
+    if (!session) return;
+    Alert.alert(
+      'Elimina allenamento',
+      `Vuoi eliminare definitivamente "${session.name}"?`,
+      [
+        { text: 'Annulla', style: 'cancel' },
+        {
+          text: 'Elimina',
+          style: 'destructive',
+          onPress: async () => {
+            await getServices().workouts.discardSession(session.id);
+            nav.goBack();
+          },
+        },
+      ]
+    );
+  };
+
   if (!session) {
     return (
       <SafeAreaView style={styles.safe}>
@@ -66,28 +261,53 @@ export function WorkoutDetailScreen() {
     );
   }
 
+  const completedCount = session.sets.filter((s) => s.completed).length;
+
   return (
     <SafeAreaView style={styles.safe} edges={['bottom']}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <View style={styles.headerBlock}>
-          <Text style={styles.title}>{session.name}</Text>
-          <View style={styles.metaLine}>
-            <Text style={styles.date}>
-              {formatItalianDate((session.finishedAt ?? session.startedAt).slice(0, 10))}
-            </Text>
-            {session.gymName ? (
-              <View style={styles.gymBadge}>
-                <Text style={styles.gymTxt}>{session.gymName}</Text>
-              </View>
-            ) : null}
-            {session.excludeFrom1RM ? (
-              <View style={styles.exclBadge}>
-                <Text style={styles.exclTxt}>Esclusa da 1RM</Text>
-              </View>
-            ) : null}
+        {/* Header con azioni Modifica / Elimina */}
+        <View style={styles.headerRow}>
+          <View style={styles.headerBlock}>
+            <Text style={styles.title}>{session.name}</Text>
+            <View style={styles.metaLine}>
+              <Text style={styles.date}>
+                {formatItalianDate((session.startedAt || session.finishedAt || '').slice(0, 10))}
+              </Text>
+              {session.gymName ? (
+                <View style={styles.gymBadge}>
+                  <Text style={styles.gymTxt}>{session.gymName}</Text>
+                </View>
+              ) : null}
+              {session.excludeFrom1RM ? (
+                <View style={styles.exclBadge}>
+                  <Text style={styles.exclTxt}>Esclusa da 1RM</Text>
+                </View>
+              ) : null}
+            </View>
+            {session.notes ? <Text style={styles.notesTxt}>{session.notes}</Text> : null}
+          </View>
+          <View style={styles.headerBtns}>
+            <Pressable
+              onPress={openEditMeta}
+              style={styles.iconActionBtn}
+              hitSlop={6}
+              accessibilityLabel="Modifica data, palestra o titolo"
+            >
+              <Pencil size={17} color={colors.textPrimary} />
+            </Pressable>
+            <Pressable
+              onPress={handleDelete}
+              style={[styles.iconActionBtn, styles.iconDangerBtn]}
+              hitSlop={6}
+              accessibilityLabel="Elimina allenamento"
+            >
+              <Trash2 size={17} color={colors.danger} />
+            </Pressable>
           </View>
         </View>
 
+        {/* KPI strip */}
         <View style={styles.kpiRow}>
           <SurfaceCard style={styles.kpi}>
             <Text style={styles.kpiLbl}>Tempo</Text>
@@ -101,17 +321,38 @@ export function WorkoutDetailScreen() {
           </SurfaceCard>
           <SurfaceCard style={styles.kpi}>
             <Text style={styles.kpiLbl}>Serie</Text>
-            <Text style={styles.kpiVal}>
-              {session.sets.filter((s) => s.completed).length}
-            </Text>
+            <Text style={styles.kpiVal}>{completedCount || session.sets.length}</Text>
           </SurfaceCard>
         </View>
 
+        {/* Azioni rapide */}
+        <View style={styles.actionsRow}>
+          <TactileButton
+            label="Ripeti allenamento"
+            loading={repeating}
+            icon={<Play size={16} color={colors.onAccent} fill={colors.onAccent} />}
+            onPress={handleRepeat}
+            style={{ flex: 1 }}
+          />
+          <TactileButton
+            label="Salva scheda"
+            variant="surface"
+            icon={<BookmarkPlus size={16} color={colors.secondary} />}
+            onPress={openSaveTemplate}
+          />
+        </View>
+
+        {/* Lista esercizi e tabella serie */}
         {groups.map((g) => (
           <SurfaceCard key={g.exerciseId} style={styles.exCard}>
             <Pressable
-              onPress={() => nav.navigate('ExerciseDetail', { exerciseId: g.exerciseId })}
-              style={styles.exHeader}
+              onPress={() =>
+                nav.navigate('ExerciseDetail', {
+                  exerciseId: g.exerciseId,
+                  exercise: exerciseMap.get(g.exerciseId),
+                })
+              }
+              style={({ pressed }) => [styles.exHeader, pressed && { opacity: 0.76 }]}
             >
               <ExerciseThumbnail
                 exercise={exerciseMap.get(g.exerciseId)}
@@ -121,28 +362,158 @@ export function WorkoutDetailScreen() {
               <Text style={styles.exName} numberOfLines={2}>
                 {g.exerciseName}
               </Text>
+              <ChevronRight size={17} color={colors.textMuted} />
             </Pressable>
 
+            <View style={styles.tableHeader}>
+              <Text style={[styles.th, { width: 32 }]}>Serie</Text>
+              <Text style={[styles.th, { flex: 1 }]}>Carico × Rip</Text>
+              <Text style={[styles.th, { width: 66 }]}>Tipo</Text>
+              <Text style={[styles.th, { width: 38, textAlign: 'center' }]}>RPE</Text>
+              <Text style={[styles.th, { width: 58, textAlign: 'right' }]}>1RM</Text>
+            </View>
+
             <View style={styles.setsCol}>
-              {g.sets.map((s) => (
+              {g.sets.map((s, idx) => (
                 <View key={s.id} style={styles.setRow}>
-                  <Text style={styles.setNum}>{s.setNumber}</Text>
+                  <Text style={styles.setNum}>S{idx + 1}</Text>
                   <Text style={styles.setPerf}>
                     {s.weightKg} kg × {s.reps}
                   </Text>
-                  <View style={styles.setRight}>
-                    {s.rpe != null ? <Text style={styles.rpe}>RPE {s.rpe}</Text> : null}
-                    {s.isFailure ? <Flame size={13} color={colors.warning} /> : null}
-                    <Text style={styles.e1rm}>
-                      {estimateE1RM(s.weightKg, s.reps)} kg
-                    </Text>
+                  <View style={styles.typeCell}>
+                    {s.isFailure ? (
+                      <View style={styles.failPill}>
+                        <Flame size={11} color={colors.warning} />
+                        <Text style={styles.failTxt}>Ced.</Text>
+                      </View>
+                    ) : (
+                      <Text style={styles.normTxt}>Norm.</Text>
+                    )}
                   </View>
+                  <Text style={styles.rpeCell}>{s.rpe != null ? s.rpe : '-'}</Text>
+                  <Text style={styles.e1rm}>
+                    {estimateE1RM(s.weightKg, s.reps)} kg
+                  </Text>
                 </View>
               ))}
             </View>
           </SurfaceCard>
         ))}
       </ScrollView>
+
+      {/* Modale Salva come scheda */}
+      <Modal
+        visible={saveTplOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSaveTplOpen(false)}
+      >
+        <View style={styles.backdrop}>
+          <View style={styles.dialogCard}>
+            <View style={styles.dialogHeader}>
+              <Text style={styles.dialogTitle}>Salva come scheda</Text>
+              <Pressable onPress={() => setSaveTplOpen(false)} hitSlop={8}>
+                <X size={20} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+            <View style={{ gap: 6 }}>
+              <Text style={styles.fieldLbl}>Nome scheda</Text>
+              <TextInput
+                style={styles.fieldInput}
+                value={tplName}
+                onChangeText={setTplName}
+                placeholder="Es. Upper A"
+                placeholderTextColor={colors.textMuted}
+                autoFocus
+              />
+            </View>
+            <TactileButton
+              label="Salva routine"
+              loading={savingTpl}
+              onPress={handleSaveTemplate}
+            />
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modale Modifica metadati sessione */}
+      <Modal
+        visible={editOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setEditOpen(false)}
+      >
+        <View style={styles.sheetBackdrop}>
+          <View style={styles.sheetCard}>
+            <View style={styles.dialogHeader}>
+              <Text style={styles.dialogTitle}>Modifica allenamento</Text>
+              <Pressable onPress={() => setEditOpen(false)} hitSlop={8}>
+                <X size={20} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+            <ScrollView
+              contentContainerStyle={styles.sheetBody}
+              keyboardShouldPersistTaps="handled"
+            >
+              <View style={{ gap: 6 }}>
+                <Text style={styles.fieldLbl}>Titolo</Text>
+                <TextInput
+                  style={styles.fieldInput}
+                  value={editTitle}
+                  onChangeText={setEditTitle}
+                />
+              </View>
+              <View style={styles.twoCol}>
+                <View style={{ width: 132, gap: 6 }}>
+                  <Text style={styles.fieldLbl}>Data</Text>
+                  <TextInput
+                    style={[styles.fieldInput, typography.tabular]}
+                    value={editDate}
+                    onChangeText={setEditDate}
+                    placeholder="2026-12-28"
+                    placeholderTextColor={colors.textMuted}
+                  />
+                </View>
+                <View style={{ flex: 1, gap: 6 }}>
+                  <Text style={styles.fieldLbl}>Palestra</Text>
+                  <TextInput
+                    style={styles.fieldInput}
+                    value={editGym}
+                    onChangeText={setEditGym}
+                    placeholder="Es. McFIT, FitUp"
+                    placeholderTextColor={colors.textMuted}
+                  />
+                </View>
+              </View>
+              <View style={{ gap: 6 }}>
+                <Text style={styles.fieldLbl}>Note</Text>
+                <TextInput
+                  style={[styles.fieldInput, { minHeight: 72, textAlignVertical: 'top', paddingTop: 10 }]}
+                  value={editNotes}
+                  onChangeText={setEditNotes}
+                  multiline
+                  placeholder="Note sessione..."
+                  placeholderTextColor={colors.textMuted}
+                />
+              </View>
+              <View style={styles.toggleRow}>
+                <Text style={styles.toggleLbl}>Escludi dal calcolo 1RM</Text>
+                <Switch
+                  value={editExclude1RM}
+                  onValueChange={setEditExclude1RM}
+                  trackColor={{ false: colors.surface3, true: colors.warning }}
+                  thumbColor={colors.textPrimary}
+                />
+              </View>
+              <TactileButton
+                label="Salva modifiche"
+                loading={savingMeta}
+                onPress={handleSaveMeta}
+              />
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -165,12 +536,37 @@ const styles = StyleSheet.create({
     gap: spacing.md,
     paddingBottom: spacing.xxxl,
   },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
   headerBlock: {
-    gap: 2,
+    flex: 1,
+    gap: 4,
+  },
+  headerBtns: {
+    flexDirection: 'row',
+    gap: spacing.xs + 2,
+  },
+  iconActionBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: radii.control,
+    backgroundColor: colors.surface1,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iconDangerBtn: {
+    backgroundColor: colors.dangerMuted,
+    borderColor: 'rgba(239, 68, 68, 0.28)',
   },
   title: {
     ...typography.display,
-    fontSize: 26,
+    fontSize: 24,
   },
   date: {
     fontSize: 13,
@@ -182,6 +578,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: 6,
+  },
+  notesTxt: {
+    fontSize: 13,
+    color: colors.textSecondary,
+    lineHeight: 19,
+    marginTop: 2,
   },
   gymBadge: {
     backgroundColor: colors.secondaryMuted,
@@ -224,8 +626,12 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
     fontVariant: ['tabular-nums'],
   },
+  actionsRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
   exCard: {
-    gap: spacing.md,
+    gap: spacing.sm + 2,
   },
   exHeader: {
     flexDirection: 'row',
@@ -236,48 +642,156 @@ const styles = StyleSheet.create({
     ...typography.section,
     flex: 1,
   },
-  setsCol: {
-    gap: 6,
+  tableHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs + 2,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
     paddingTop: spacing.sm,
   },
+  th: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: colors.textMuted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  setsCol: {
+    gap: 6,
+  },
   setRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
-    minHeight: 28,
+    gap: spacing.xs + 2,
+    minHeight: 30,
   },
   setNum: {
-    width: 24,
-    fontSize: 13,
-    fontWeight: '600',
+    width: 32,
+    fontSize: 12.5,
+    fontWeight: '700',
     color: colors.textMuted,
     fontVariant: ['tabular-nums'],
   },
   setPerf: {
     flex: 1,
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '600',
     color: colors.textPrimary,
     fontVariant: ['tabular-nums'],
   },
-  setRight: {
+  typeCell: {
+    width: 66,
+    alignItems: 'flex-start',
+  },
+  failPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
+    gap: 3,
+    backgroundColor: 'rgba(245, 158, 11, 0.14)',
+    borderRadius: radii.sm,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
   },
-  rpe: {
-    fontSize: 12,
+  failTxt: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.warning,
+  },
+  normTxt: {
+    fontSize: 11.5,
+    color: colors.textMuted,
+  },
+  rpeCell: {
+    width: 38,
+    textAlign: 'center',
+    fontSize: 12.5,
     color: colors.secondary,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
   e1rm: {
-    width: 64,
+    width: 58,
     textAlign: 'right',
-    fontSize: 13,
+    fontSize: 12.5,
     color: colors.textSecondary,
     fontVariant: ['tabular-nums'],
+  },
+  backdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.62)',
+    justifyContent: 'center',
+    padding: spacing.lg,
+  },
+  dialogCard: {
+    backgroundColor: colors.surface1,
+    borderRadius: radii.card,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    padding: spacing.lg,
+    gap: spacing.md,
+  },
+  sheetBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.62)',
+    justifyContent: 'flex-end',
+  },
+  sheetCard: {
+    backgroundColor: colors.surface1,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderTopWidth: 1,
+    borderColor: colors.borderStrong,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.lg,
+    paddingBottom: spacing.xl,
+    maxHeight: '85%',
+  },
+  sheetBody: {
+    gap: spacing.md,
+    paddingBottom: spacing.lg,
+  },
+  dialogHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: spacing.xs,
+  },
+  dialogTitle: {
+    ...typography.title,
+    fontSize: 19,
+  },
+  twoCol: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  fieldLbl: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  fieldInput: {
+    backgroundColor: colors.bg,
+    borderRadius: radii.control,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    color: colors.textPrimary,
+    paddingHorizontal: spacing.md,
+    minHeight: 44,
+    fontSize: 14,
+  },
+  toggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.surface2,
+    borderRadius: radii.control,
+    paddingHorizontal: spacing.md,
+    minHeight: 46,
+  },
+  toggleLbl: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.textPrimary,
   },
 });
